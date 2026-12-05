@@ -494,6 +494,7 @@ def cmd_publish(a):
     records = sorted(old + new, key=lambda r: datetime.fromisoformat(r["date"]).timestamp())
     data.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
     (data_dir / "index.html").write_text(render_html(records))
+    (data_dir / ".nojekyll").touch()  # if Pages serves this branch: as-is
     md = [f"## Chip performance and QoR on main: {len(new)} new record(s), {len(records)} in all", ""]
     fresh = {r["sha"] for r in new}
     for i, kind, text in steps(records):

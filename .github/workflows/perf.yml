@@ -202,7 +202,7 @@ jobs:
             fi
             python3 src/perf/perf.py publish --records records --data data
             cd data
-            git add mini8.jsonl index.html
+            git add mini8.jsonl index.html .nojekyll
             git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit --quiet -m "perf: ${GITHUB_SHA::7} (run $GITHUB_RUN_ID)" || { echo "nothing new"; exit 0; }
             if git -c http.extraheader="$auth" push --quiet "$url" "HEAD:refs/heads/$DATA_BRANCH"; then exit 0; fi

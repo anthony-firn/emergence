@@ -206,14 +206,16 @@ def count_units(slots, work):
             out = work / "counts" / f"{i}-{mode.replace(':', '-')}"
             cache = slots[i]["cache"] if mode == "flow" else Path(tempfile.mkdtemp(prefix="perf-cache-"))
             stages = FLOW if mode == "flow" else ["characterise_cell"]
-            running.append((i, mode, out, callgrind(slots[i], mode, stages, out, cache)))
+            running.append((i, mode, out, callgrind(slots[i], mode, stages, out, cache), cache))
         done = next((u for u in running if u[3].poll() is not None), None)
         if done is None:
             time.sleep(1)
             continue
         running.remove(done)
-        i, mode, out, p = done
+        i, mode, out, p, cache = done
         stdout, stderr = p.communicate()
+        if mode != "flow":
+            shutil.rmtree(cache, ignore_errors=True)
         if p.returncode:
             sys.exit(f"callgrind {mode} failed:\n{stderr[-3000:]}")
         counts = read_dumps(out)
@@ -276,6 +278,8 @@ def cmd_measure(a):
         s["cache"] = Path(tempfile.mkdtemp(prefix="perf-lib-"))
         runs[i] = [timed_run(s, s["cache"])]
     counted = count_units(live, work)
+    for s in live.values():
+        shutil.rmtree(s["cache"], ignore_errors=True)
     for k in range(1, a.repeats):
         for i in (list(live) if k % 2 else list(live)[::-1]):
             runs[i].append(timed_run(live[i]))

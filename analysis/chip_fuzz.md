@@ -10,9 +10,10 @@ That proof has one stated weakness: one parser and one set of width rules
 feed both the "gold" interpreter and synthesis, so a misreading of the
 Verilog is shared by both and invisible to the comparison. The fuzzers
 attack synthesis from the inside (random stimulus, random modules) and the
-shared front end from the outside (Icarus Verilog and Yosys, in CI). Four
-of the six bugs below were misreadings shared by both sides, invisible to
-the in-process comparison.
+shared front end from the outside (Icarus Verilog and Yosys, in CI). Of
+the six bugs the fuzzers found, four were misreadings shared by both
+sides, invisible to the in-process comparison; review found a seventh of
+the same kind.
 
 ## What is compared
 
@@ -48,7 +49,8 @@ the behavioural cell models: an independent check of `GateNet::eval`.
 ## The three strategies
 
 **1. Stimulus fuzzing** (`stim.rs`), on every bundled design: the five
-proven in `chip/tests/synthesis.rs`, the 4-bit adder of its mutation test,
+six proven in `chip/tests/synthesis.rs` (acc8, mul4, shift, cmp,
+bits, light), the 4-bit adder of its mutation test,
 `projects/mini-cpu/mini8.v` and the Tiny Tapeout motor controller
 (`web/cad/data/tt_motor_controller.v`). A case is a start state (one value
 per register, uniform or an edge value: 0, all ones, one bit set) and 1 to
@@ -125,7 +127,7 @@ generate different modules today.
 
 | Where | Seed | Options | Modules | Result |
 |---|---|---|---|---|
-| CI test, every PR | 1 | in process | 1000 | no mismatch |
+| CI test, every PR | 1 | in process | 500 | no mismatch |
 | CI, every PR | 1 | `--oracle all` | 150 | no mismatch (18–27 s; whole job 1 min 40 s) |
 | local | 1\* | `--wide`, in process | 2561 | bug 1 at case 2562; then 10 000 without a mismatch |
 | local | 2 | in process | 20 000 | no mismatch (153 s, one core) |
@@ -134,7 +136,7 @@ generate different modules today.
 | CI | 2\* | `--oracle both` | 1655 | bug 4 at case 24; then the Yosys disagreement at case 1656 |
 | CI | 3\* | `--wide --oracle both` | 1000 | bug 4 at case 190; then 1000 without a mismatch |
 | CI | 4\* | `--oracle both` | 3000 | no mismatch |
-| CI | 5\* | `--unclaimed --oracle both` (negated operators, then off by default) | 201 | bug 5 at case 202 |
+| CI | 5\* | `--oracle both`, negated operators switched on (then an option, `--unclaimed`) | 201 | bug 5 at case 202 |
 | CI | 5 | `--oracle all` | 1500 | no mismatch |
 | CI | 6 | `--oracle all` | 3000 | no mismatch |
 | CI | 7 | `--wide --oracle all` | 1000 | no mismatch |
@@ -151,22 +153,30 @@ generate different modules today.
 | mini8, 300 of 2817 | 64 × ≤ 64, random start | 268 | 270 (sampled) | 1 / 8 / 25 | 2 / 8 / 37 | 5 / 11 / 38 |
 | mini8, 300 of 2817 | 64 × ≤ 64, from reset | 170 | 260 from reset | 1 / 6 / 43 | 6 / 36 / 42 | 7 / 25 / 41 |
 | mini8, 300 of 2817 | 16 × ≤ 4000, from reset | 209 | 260 from reset | 1 / 5 / 5 | 11 / 1696 / 1717 | not shrunk |
+| mini8, 300 of 2817 | 16 × ≤ 4000, reset only at start | 260 | 260 from reset | 1 / 1 / 6 | 18 / 94 / 420 | not shrunk |
 | mini8, 300 of 2817 | 16 × ≤ 512, reset only at start | 260 | 260 from reset | 1 / 2 / 6 | 18 / 94 / 420 | 19 / 95 / 421 |
 
-The fuzzer caught no fault the references call invisible, and with the
-right stimulus every fault visible from reset: 441 of 441 in light, 260 of
+The fuzzer flagged no mutant that the exhaustive or sampled check calls
+equivalent, and in from-reset runs none that is invisible from reset
+(from random states it rightly catches faults that reset never exposes).
+With the right stimulus it caught every fault visible from reset: 441 of 441 in light, 260 of
 260 sampled in mini8. 250 of mini8's change an output; the other 10 are
 in the update logic of the `zero` flag, which nothing reads, and show only
 in register state (`mutants` reports these as logic that reaches no
-output). The other function-changing faults (58 in light,
-at least 10 in mini8) change the function only in states that reset
-never reaches; from random states the fuzzer found 494 of light's 499 and
-268 of the 270 the sampled check found in mini8. mini8's only input is its reset, so
-random resets every eight cycles kept the program near its start: 170 of
-260 in 64-cycle runs. Asserting reset once and running long reaches the
-deepest fault at cycle 420, and the shrunk traces are then one cycle past
-the first divergence, the shortest possible. Inputs that only restart a
-design are worth asserting rarely.
+output). The other function-changing faults (58 in light, at least 10 in
+mini8) change the function only in states that reset never reaches; from
+random states the fuzzer found 494 of light's 499 and 268 of the 270 the
+sampled check found in mini8.
+
+What decides mini8 is how often reset is asserted, not how long the runs
+are. Its only input is the reset, so with a reset one cycle in eight the
+program rarely runs more than a few dozen cycles before starting over:
+170 of 260 in 64-cycle runs, and still only 209 in 4000-cycle runs.
+Asserting reset only at the start lets the program run through: 260 of
+260 with runs of up to 512 cycles (and up to 4000), the deepest fault
+showing at cycle 420. The shrunk traces are then one cycle past the first
+divergence, the shortest possible. Inputs that only restart a design are
+worth asserting rarely.
 
 ## Bugs found
 
@@ -178,12 +188,15 @@ design are worth asserting rarely.
 | 4 | `--oracle both`, seed 2 case 24; `--wide`, seed 3 case 190 | `case (-i2) i2: r0 <= 1'h1; 4'hf: r0 <= r0; endcase` | `case` compared selector and label pairwise, not at the widest of all labels (IEEE 1364-2005 9.5); in the interpreter and synthesis alike | fixed; `case_compares_at_the_widest_label` |
 | 5 | `--oracle both` with negated operators, seed 5, case 202 | `r0 <= ~\|1'h0;` with a 2-bit `r0` (Emergence 2'b11, Icarus and Yosys 2'b01) | `~& ~\| ~^ ^~` were read as two operators, `~(\|x)`, as wide as the context, not as one-bit reductions | fixed; `negated_reductions_are_one_bit` |
 | 6 | widening the generator (`--wide`) | `wire [135:0] c = {a, 128'd0}; assign y = c[135:128];` | values over 128 bits parse and synthesise, but the interpreter works on u128: panic or wrong value | open: [#6](https://github.com/anthony-firn/emergence/issues/6) |
+| 7 | review of fix 3 (the generator emits only literal localparams) | `localparam P = (4'd8 + 4'd8) >> 1;` (Emergence 8, Icarus and Yosys 0) | a parameter value was computed without bounds and masked at the end, so the carry survived the shift | fixed; `parameter_expressions_wrap_at_their_width` |
 
 Each fixed case is a test in `chip-fuzz/tests/regressions.rs`, checked to
-fail without its fix. Bugs 2–5 were invisible in process: the interpreter
-and synthesis read the Verilog the same wrong way.
+fail without its fix. Bugs 2–5 and 7 were invisible in process: the
+interpreter and synthesis read the Verilog the same wrong way.
 
-One disagreement was not Emergence's: seed 2, case 1656, reduced to
+One disagreement was not Emergence's: the fuzzer hit a known open Yosys
+bug ([YosysHQ/yosys#6596](https://github.com/YosysHQ/yosys/issues/6596))
+at seed 2, case 1656, reduced to
 
 ```verilog
 case (1'h1 || rst)
@@ -197,9 +210,8 @@ The case is 3 bits wide, so the first label is −(3'b001) = 3'b111 and
 never matches the selector 3'b001. Icarus and Emergence agree; Yosys
 takes the arm. A probe in CI shows the same in Yosys 0.52 and 0.71 for
 `case (1'b1) -(a >= 2'd1): …; 3'd0: …` (but not for the constant label
-`-(1'b1)`): Yosys evaluates the label at its own width, the open issue
-[YosysHQ/yosys#6596](https://github.com/YosysHQ/yosys/issues/6596).
-Before bug 4 was fixed Emergence made the same mistake, so the case is a
+`-(1'b1)`): Yosys evaluates the label at its own width, as that issue
+describes. Before bug 4 was fixed Emergence made the same mistake, so the case is a
 regression test for Emergence
 (`case_labels_are_evaluated_at_the_case_width`).
 
@@ -233,6 +245,16 @@ is not re-tested here.
 * Selects of anything but a named signal (`(a + b)[3:0]` is accepted by the
   parser but is not Verilog-2001), and the clock used as data.
 * Values wider than 128 bits (bug 6, open).
+* Parameter expressions: localparams are generated with literal values
+  only (bug 7 was found in review, not by the fuzzer).
+* Icarus's own expression widths: the oracle runs `iverilog -g2005`, whose
+  default widths are lossless where the standard's are not (`localparam
+  P = 4'hf + 4'h1` is 16 in Icarus, 0 by the standard and in Emergence);
+  `-gstrict-expr-width` would follow the standard. The generated modules
+  have not hit this.
+* Faults other than single combinational-cell faults: the mutants change
+  one NAND2/NOR2/XOR2's kind or tie one cell input; no flip-flop, wiring
+  or multiple faults.
 * Timing, glitches, power: the gate model is zero-delay and cycle-based;
   STA and power are not fuzzed.
 * Size: generated modules have at most 4 inputs, 3 registers, 4 wires, 3

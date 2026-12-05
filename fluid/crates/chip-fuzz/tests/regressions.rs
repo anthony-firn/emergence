@@ -125,7 +125,8 @@ fn case_labels_are_evaluated_at_the_case_width() {
     assert!(rtl_trace(&m, &stim).unwrap().iter().all(|s| s.next["r0"] == 0));
 }
 
-/// `chip-fuzz designs --oracle both --unclaimed --seed 5`, case 202:
+/// `chip-fuzz designs --oracle both --seed 5`, case 202, with negated
+/// operators switched on (then an option, `--unclaimed`; now the default):
 /// `~|x` was read as `~(|x)`, as wide as its context, where Verilog's `~|`
 /// is the one-bit NOR reduction (likewise `~&`, `~^`, `^~`). The values are
 /// Icarus's and Yosys's on the same source in CI.
@@ -151,7 +152,9 @@ fn negated_reductions_are_one_bit() {
         assert_eq!((o["y"], o["z"], o["u"], o["v"]), (y, z, z, 0), "a = {a:#x}");
     }
     assert_eq!(outputs(all, &[0])["v"], 1);
-    // A space makes two operators: ~(&a), as wide as the context.
+    // With a space, Emergence reads two operators: ~(&a), as wide as the
+    // context, as Yosys does. That is an extension: the operand of a unary
+    // operator is a primary (IEEE 1364-2005 A.8.3), and Icarus rejects it.
     assert_eq!(outputs("module t(input [7:0] a, output [7:0] y); assign y = ~ &a; endmodule", &[0x0f])["y"], 0xff);
     // Binary XNOR, by the standard: bitwise, at the context width.
     let x = "module t(input [3:0] a, input [1:0] b, output [3:0] y, output [3:0] z);

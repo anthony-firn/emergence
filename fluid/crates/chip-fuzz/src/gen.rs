@@ -13,11 +13,12 @@
 //! concatenated target), `output` and `output reg`, one `always @(posedge
 //! clk)` block with a synchronous reset, `if`/`else`, `case` (constant or
 //! expression labels, `default`), part-select targets; expressions with
-//! sized literals, bit and part selects, `~ ! - & | ^` unary, every binary
-//! operator of the subset, shifts by constants and by expressions, `?:`,
-//! concatenation and replication.
+//! sized literals, bit and part selects, unary `~ ! - & | ^ ~& ~| ~^ ^~`,
+//! every binary operator of the subset (`~^`/`^~` included), shifts by
+//! constants and by expressions, `?:`, concatenation and replication.
 //!
-//! Not generated: unsized literals other than shift amounts (the subset
+//! Not generated: localparam values other than literals, unsized literals
+//! other than shift amounts (the subset
 //! sizes them by their value, not as 32-bit integers: a documented
 //! deviation), selects of anything but a named signal, the clock as data,
 //! multiple clocks, and everything the parser refuses.

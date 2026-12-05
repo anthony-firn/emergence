@@ -72,12 +72,15 @@ is a label GitHub moves to a new image version about every week (glibc stays
 every record stores the compiler, glibc, image version and CPU, and the
 baseline stores the environment it was measured in. When QoR differs, the
 gate names any of those that changed. It also checks the base, measured on
-the same runner: if the base differs from its own baseline too, the gate says
-the environment moved the numbers, not the PR. Checked: all 52 numbers were
-bit-identical on a developer machine (rustc 1.91.1) and in all 34 records
-retained from this change's CI runs, on four hosted-runner CPU types (Intel
-Xeon 6975P-C ×21, AMD EPYC 9V45 ×9, Intel Xeon Platinum 8370C ×2 and 8573C ×2;
-rustc 1.100.1).
+the same runner: if `main` differs from its own baseline too, the gate says
+so, and that the PR is not the cause. The cause is either the environment or
+a change that reached `main` without a baseline update (a direct push, or a
+merge over a failing gate); when the environment matches the baseline's, the
+gate names only the second. Checked: all 52 numbers were
+bit-identical on a developer machine (rustc 1.91.1) and in all 36 records
+retained from this change's CI runs up to run 47577963342, on four
+hosted-runner CPU types (Intel Xeon 6975P-C ×21, AMD EPYC 9V45 ×11, Intel Xeon
+Platinum 8370C ×2 and 8573C ×2; rustc 1.100.1).
 
 Libraries are always characterised fresh (`FLUID_CACHE` must be empty). This
 matters beyond speed: a library read back from the disk cache differs from a
@@ -111,16 +114,22 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   (`CellKind::ALL` and the flip-flop; today INV, NAND2, NOR2, XOR2, FA, DFF),
   so a new cell kind is counted without a change here. The units run in
   parallel, the longest (FA, 43.5 G instructions) first.
-* **The per-cell recipe is checked.** Counting one cell per process means the
-  harness builds each cell the way `chip::library::at` builds the library.
-  The timed run prints checksums of the delay tables of the library it built,
-  and each cell's count run must reproduce its cell's checksum (to a relative
-  1e-9), or the run fails. A change to how the library is built cannot leave
-  the counts measuring something else.
+* **The per-cell recipe is checked, partly.** Counting one cell per process
+  means the harness builds each cell the way `chip::library::at` builds the
+  library; today the harness holds its own copy of that recipe. The timed run
+  prints checksums of the library it built, and each cell's count run must
+  reproduce its cell's checksum (to a relative 1e-9), or the run fails. The
+  checksum covers the delay tables, and the flip-flop's setup and hold, but
+  not the certificates, so a change to how certificates are built would not
+  be caught. Planned next, once the wider-table change is on `main`: one
+  per-cell function in `chip::library` that both `library::at` and the
+  harness call, and a checksum of every number in a cell.
 * **Same instrument.** Every record stores a hash of the harness and
-  `perf.py`. A PR's base is built with the PR's harness; if that does not
-  compile at the base, the base uses its own, and the gate then shows the two
-  sets of counts without comparing them.
+  `perf.py`. A PR's base is built with the PR's harness, else with its own;
+  a base whose per-cell runs do not reproduce its library is recorded as such
+  rather than failing the job. In either case the gate says the base was
+  measured by another instrument, and still compares: growth over 1 % needs
+  the `perf-regression-accepted` label.
 * **Fixed inputs to the process.** Counts moved by 0.09 % in `equiv` between
   a relative and an absolute path to the same design, likely through heap
   layout. Every counted process gets a small fixed environment and paths of
@@ -139,11 +148,17 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   native and ~6 minutes counted. On the 4-vCPU hosted runners a pull
   request's `measure` job (two builds, base and PR counted side by side, three
   timed runs each) takes about 9 minutes and `gate` about 10 s; a push to
-  `main` (one commit, five timed runs) about 10 minutes. A pull request that
-  changes neither the chip crate, a local crate it depends on (read from the
-  Cargo manifests), the design nor this tooling is not measured, and its
-  gate passes with a note, so web and CAD changes cost seconds. Public
-  repositories run hosted Linux jobs at no charge.
+  `main` (one commit, five timed runs) about 10 minutes. The wider tables of
+  the planned STA change make characterisation about 6 times the work, which
+  should put the full-adder count near 36 minutes, a PR's `measure` near 40
+  and a push to `main` near 45 (an estimate; the job limit is 90). A pull
+  request is not measured, and its gate passes with a note, when it changes
+  none of: the chip crate and the local crates it depends on (normal,
+  per-target, dev and build dependencies, and `[patch]` crates, read from the
+  Cargo manifests), the Cargo workspace files, `rust-toolchain(.toml)` at the
+  top or in `fluid/`, any `.cargo/config(.toml)`, the design, and this
+  tooling. Renames count as a deletion and an addition. Web and CAD changes
+  cost seconds. Public repositories run hosted Linux jobs at no charge.
 * **What counts miss.** Instructions are not time: cache misses, branch
   mispredictions, memory-bound changes and parallel scaling do not show. The
   wall-time charts are there to catch those by eye.

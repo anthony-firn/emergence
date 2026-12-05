@@ -50,8 +50,10 @@ FLOW = ["parse", "synth", "equiv", "simulate", "activity", "sta", "power"]
 LONG_POLES = ("FA", "DFF")  # counted first when present; affects order only
 # A pull request is measured only if it changes one of these, or a file of a
 # crate the chip crate depends on (found from the Cargo manifests).
-WATCHED = ["fluid/Cargo.toml", "fluid/Cargo.lock", "fluid/.cargo/", "fluid/rust-toolchain", "rust-toolchain",
-           "fluid/projects/mini-cpu/", "perf/", ".github/workflows/perf.yml"]
+WATCHED = ["fluid/Cargo.toml", "fluid/Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "fluid/rust-toolchain",
+           "fluid/rust-toolchain.toml", "fluid/projects/mini-cpu/", "perf/", ".github/workflows/perf.yml"]
+# Cargo reads .cargo/config(.toml) from the build directory and every parent.
+CARGO_CONFIG = re.compile(r"(^|/)\.cargo/config(\.toml)?$")
 # Environment that can change QoR bits (CPU type has not: analysis/chip_perf.md).
 QOR_ENV = ("rustc", "glibc", "image")
 
@@ -111,9 +113,9 @@ def cmd_plan(a):
         # The merge commit's first parent is the base the PR is merged onto.
         base = git("rev-parse", f"{head}^1")
         print(f"base={base}")
-        changed = git("diff", "--name-only", base, head).splitlines()
+        changed = git("diff", "--no-renames", "--name-only", base, head).splitlines()
         watched = WATCHED + sorted(chip_crates())
-        hits = [f for f in changed if any(f == w or (w.endswith("/") and f.startswith(w)) for w in watched)]
+        hits = [f for f in changed if CARGO_CONFIG.search(f) or any(f == w or (w.endswith("/") and f.startswith(w)) for w in watched)]
         if not hits:
             print("skip=true")
             print("groups=[]")
@@ -128,25 +130,32 @@ def cmd_plan(a):
 
 
 def chip_crates():
-    """Directories (with a trailing /) of the chip crate and every local crate
-    it depends on, from the Cargo manifests."""
+    """Directories (with a trailing /) of the chip crate, every local crate it
+    depends on (also per target), and every local [patch] crate, from the
+    Cargo manifests."""
     fluid = ROOT / "fluid"
-    ws = tomllib.loads((fluid / "Cargo.toml").read_text()).get("workspace", {}).get("dependencies", {})
-    seen, todo = set(), [fluid / "crates/chip"]
+    top = tomllib.loads((fluid / "Cargo.toml").read_text())
+    ws = top.get("workspace", {}).get("dependencies", {})
+    todo = [fluid / "crates/chip"]
+    todo += [fluid / spec["path"] for patches in top.get("patch", {}).values() for spec in patches.values()
+             if isinstance(spec, dict) and "path" in spec]
+    seen = set()
     while todo:
         d = todo.pop().resolve()
-        if d in seen:
+        if d in seen or not (d / "Cargo.toml").exists():
             continue
         seen.add(d)
         m = tomllib.loads((d / "Cargo.toml").read_text())
-        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-            for name, spec in m.get(section, {}).items():
-                if isinstance(spec, dict) and spec.get("workspace"):
-                    spec, base = ws.get(name, {}), fluid
-                else:
-                    base = d
-                if isinstance(spec, dict) and "path" in spec:
-                    todo.append(base / spec["path"])
+        tables = [m, *m.get("target", {}).values()]
+        for table in tables:
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                for name, spec in table.get(section, {}).items():
+                    if isinstance(spec, dict) and spec.get("workspace"):
+                        spec, base = ws.get(name, {}), fluid
+                    else:
+                        base = d
+                    if isinstance(spec, dict) and "path" in spec:
+                        todo.append(base / spec["path"])
     return {str(d.relative_to(ROOT)) + "/" for d in seen}
 
 
@@ -259,14 +268,15 @@ def count_units(slots, work):
     """Instruction counts under callgrind: per slot, the flow's stages in one
     run and each of its harness's cells in its own, every run in parallel
     (counts do not depend on load), longest first. Each cell's checksum must
-    match the library the slot's timed run built: the harness's per-cell
-    recipe has to stay what `chip::library::at` does."""
+    match the library the slot's timed run built. A mismatch fails the last
+    slot (the commit under test); on an earlier one (a PR's base) it is
+    recorded, and the gate treats the base as measured by another instrument."""
     order = {}
     for i, s in slots.items():
         heavy = [k for k in LONG_POLES if k in s["cells"]]
         order[i] = [*[f"cell:{k}" for k in heavy], "flow", *[f"cell:{k}" for k in s["cells"] if k not in heavy]]
     units = [(i, o[n]) for n in range(max(map(len, order.values()))) for i, o in order.items() if n < len(o)]
-    running, results = [], {i: {"qor": {}, "counts": {}} for i in slots}
+    running, results = [], {i: {"qor": {}, "counts": {}, "recipe_mismatch": []} for i in slots}
     while units or running:
         while units and len(running) < int(os.environ.get("PERF_JOBS") or os.cpu_count() or 2):
             i, mode = units.pop(0)
@@ -293,8 +303,10 @@ def count_units(slots, work):
             kind = mode[5:]
             want, got = slots[i]["checksums"].get(kind), json.loads(stdout)["checksum"]
             if want is not None and not math.isclose(got, want, rel_tol=1e-9):
-                sys.exit(f"cell:{kind} built tables that differ from the library's ({got!r} vs {want!r}): "
-                         f"bring perf_stage_characterise_cell in {HARNESS} in step with chip::library::at")
+                if i == max(slots):
+                    sys.exit(f"cell:{kind} built a cell that differs from the library's: "
+                             f"perf_stage_characterise_cell in {HARNESS} no longer builds what chip::library::at builds")
+                results[i]["recipe_mismatch"].append(kind)
             results[i]["counts"][f"characterise.{kind}"] = counts["characterise_cell"]
         print(f"  slot {i} {mode}: {sum(counts.values()):,} instructions", flush=True)
     for i, r in results.items():
@@ -371,6 +383,7 @@ def cmd_measure(a):
             rec.update({
                 "harness": s["harness"],
                 "harness_sha256": s["harness_sha256"],
+                "recipe_mismatch": counted[i]["recipe_mismatch"],
                 "cells": s["cells"],
                 "qor": qors[0],
                 # Every timed run gave the same QoR, and the run under valgrind the
@@ -460,8 +473,8 @@ def cmd_gate(a):
         drift = qor_diff(base_baseline["qor"], base["qor"])
     if diff:
         if drift and base["qor"] == head["qor"]:
-            failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s), and the base differs the same way: "
-                            "the runner's environment changed the numbers, not this PR")
+            failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s), and main differs from its baseline "
+                            "the same way: not this PR (see below)")
         else:
             failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s)")
         proposed = {**baseline, "reason": "EDIT: why these numbers changed", "measured_in": head.get("run"),
@@ -478,10 +491,18 @@ def cmd_gate(a):
             md += ["The environment differs from the baseline's: " + "; ".join(f"{k} `{o}` → `{n}`" for k, (o, n) in changed_env.items()) + ".", ""]
     if drift:
         same = "the same as this PR's" if base["qor"] == head["qor"] else "not the same as this PR's"
-        md += [f"### The base differs from its baseline too", "",
+        benv = base_baseline.get("env") or {}
+        moved = env_changes(benv, base["env"])
+        unreviewed = ("a change reached `main` without a baseline update (a direct push, or a merge over a failing "
+                      "gate; look for an *unreviewed* step on the trend)")
+        if benv and not moved:
+            cause = f"The environment matches the baseline's, so {unreviewed}."
+        else:
+            listed = "; ".join(f"{k} `{o}` → `{n}`" for k, (o, n) in moved.items())
+            cause = f"Either the runner's environment changed{f' ({listed})' if listed else ''}, or {unreviewed}."
+        md += [f"### Main differs from its baseline too", "",
                f"Measured on this runner, the base `{base['short']}` differs from `{BASELINE}` at the base in {len(drift)} metric(s) "
-               f"({same}). The code there is unchanged, so the runner's environment (image, glibc, compiler) moved the numbers; "
-               "record the new numbers with a reason that names the environment change.", "",
+               f"({same}). {cause} Record the numbers with a reason that names the cause.", "",
                diff_table(drift, "baseline at base", "base on this runner"), ""]
     if base_baseline is not None and base_baseline.get("qor") != baseline["qor"]:
         reason = baseline.get("reason", "").strip()
@@ -498,11 +519,16 @@ def cmd_gate(a):
     if "error" in base:
         notes.append(f"base not measured ({base['error']}): instruction counts not compared")
     else:
-        same_instrument = base.get("harness_sha256") == head.get("harness_sha256")
-        if not same_instrument:
-            notes.append("base and PR were measured with different harnesses (this PR's does not build at the base, "
-                         "so the base used its own): instruction counts are shown, not compared")
-        md += [f"### Instructions (callgrind, one thread, nominal corner; gate +{THRESHOLD_PCT:g} % per row)", "",
+        other = []
+        if base.get("harness_sha256") != head.get("harness_sha256"):
+            other.append(f"the base was measured with another harness (base: {base.get('harness')}; this PR: {head.get('harness')})")
+        if base.get("recipe_mismatch"):
+            other.append(f"the base's per-cell runs ({', '.join(base['recipe_mismatch'])}) did not reproduce its library's cells")
+        if other:
+            notes.append("different instruments: " + "; ".join(other) + f". Counts are compared anyway; growth over "
+                         f"{THRESHOLD_PCT:g} % needs the `{ACCEPT_LABEL}` label")
+        md += [f"### Instructions (callgrind, one thread, nominal corner; gate +{THRESHOLD_PCT:g} % per row)"
+               + (" — base measured with a different harness" if other else ""), "",
                "| stage | base | this PR | change |", "|---|---|---|---|"]
         worse, gated_rows = [], set(gated(base)) & set(gated(head))
         for s in rows(base, head):
@@ -512,7 +538,7 @@ def cmd_gate(a):
                 continue
             change = 100 * (h / b - 1)
             flag = ""
-            if same_instrument and s in gated_rows and change > THRESHOLD_PCT:
+            if s in gated_rows and change > THRESHOLD_PCT:
                 worse.append(f"{s} {change:+.2f} %")
                 flag = " **regression**"
             md.append(f"| {s} | {fmt_count(b)} | {fmt_count(h)} | {change:+.3f} %{flag} |")

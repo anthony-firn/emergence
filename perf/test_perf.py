@@ -34,8 +34,11 @@ class Perf(unittest.TestCase):
         self.repo = self.tmp / "repo"
         write(self.repo / "perf/perf.py", (HERE / "perf.py").read_text())
         write(self.repo / "perf/mini8-qor.json", (HERE / "mini8-qor.json").read_text())
-        write(self.repo / "fluid/Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
-        write(self.repo / "fluid/crates/chip/Cargo.toml", '[package]\nname = "chip"\n[dependencies]\nsemiconductor = { path = "../semiconductor" }\n')
+        write(self.repo / "fluid/Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n[patch.crates-io]\nrayon = { path = "vendor/rayon" }\n')
+        write(self.repo / "fluid/vendor/rayon/Cargo.toml", '[package]\nname = "rayon"\n')
+        write(self.repo / "fluid/crates/chip/Cargo.toml", '[package]\nname = "chip"\n[dependencies]\nsemiconductor = { path = "../semiconductor" }\n'
+              '[target.\'cfg(unix)\'.dependencies]\nplat = { path = "../plat" }\n')
+        write(self.repo / "fluid/crates/plat/Cargo.toml", '[package]\nname = "plat"\n')
         write(self.repo / "fluid/crates/semiconductor/Cargo.toml", '[package]\nname = "semiconductor"\n[dependencies]\nrayon = "1"\n')
         write(self.repo / "fluid/crates/cad/Cargo.toml", '[package]\nname = "cad"\n')
         git(self.repo, "init", "-q", "-b", "main")
@@ -87,13 +90,27 @@ class Perf(unittest.TestCase):
         self.assertTrue(p["reason"].startswith("EDIT"))
         self.assertNotIn("The base differs", md)
 
-    def test_environment_drift_is_named(self):
+    def drifted(self):
         path = self.baseline["qor"]["v120_t300.sta_path_ps"]
-        qor = self.changed(**{"v120_t300.sta_path_ps": math.nextafter(path, math.inf)})  # one ulp
+        return self.changed(**{"v120_t300.sta_path_ps": math.nextafter(path, math.inf)})  # one ulp
+
+    def test_main_drift_names_both_causes(self):
+        qor = self.drifted()
         code, md, _ = self.gate(self.record(self.base, qor), self.record("b" * 40, qor))
         self.assertEqual(code, 1)
-        self.assertIn("the runner's environment changed the numbers, not this PR", md)
-        self.assertIn("### The base differs from its baseline too", md)
+        self.assertIn("main differs from its baseline the same way: not this PR", md)
+        self.assertIn("### Main differs from its baseline too", md)
+        self.assertIn("Either the runner's environment changed (rustc", md)
+        self.assertIn("a change reached `main` without a baseline update", md)
+
+    def test_main_drift_with_same_environment_is_not_blamed_on_it(self):
+        qor = self.drifted()
+        base, head = self.record(self.base, qor), self.record("b" * 40, qor)
+        base["env"] = head["env"] = self.baseline["env"]
+        code, md, _ = self.gate(base, head)
+        self.assertEqual(code, 1)
+        self.assertIn("The environment matches the baseline's, so a change reached `main` without a baseline update", md)
+        self.assertNotIn("Either the runner's environment changed", md)
 
     def test_baseline_update_with_reason_passes(self):
         qor = self.changed(**{"v120_t300.over_table": 0})
@@ -121,11 +138,21 @@ class Perf(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("accepted by the `perf-regression-accepted` label", md)
 
-    def test_different_harnesses_are_not_compared(self):
-        code, md, _ = self.gate(self.record(self.base, harness="h1"), self.record("b" * 40, scale=1.05, harness="h2"))
-        self.assertEqual(code, 0, md)
-        self.assertIn("measured with different harnesses", md)
-        self.assertNotIn("**regression**", md)
+    def test_different_harnesses_are_still_gated(self):
+        base, head = self.record(self.base, harness="h1"), self.record("b" * 40, scale=1.05, harness="h2")
+        code, md, _ = self.gate(base, head)
+        self.assertEqual(code, 1)
+        self.assertIn("different instruments: the base was measured with another harness", md)
+        self.assertIn("**regression**", md)
+        self.assertEqual(self.gate(base, head, accept=True)[0], 0)
+        self.assertEqual(self.gate(base, self.record("b" * 40, scale=1.002, harness="h2"))[0], 0)
+
+    def test_base_recipe_mismatch_is_a_different_instrument(self):
+        base = self.record(self.base)
+        base["recipe_mismatch"] = ["DFF"]
+        code, md, _ = self.gate(base, self.record("b" * 40, scale=1.02))
+        self.assertEqual(code, 1)
+        self.assertIn("the base's per-cell runs (DFF) did not reproduce its library's cells", md)
 
     def test_new_cell_is_shown_and_total_gated(self):
         code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, cells=CELLS + ["BUF"]))
@@ -155,6 +182,30 @@ class Perf(unittest.TestCase):
         out = self.plan_for("fluid/crates/semiconductor/src/lib.rs")
         self.assertNotIn("skip", out)
         self.assertEqual(json.loads(out["groups"])[0]["revs"][0], self.base)
+
+    def test_plan_measures_toolchain_and_cargo_config(self):
+        for path in ["rust-toolchain.toml", "fluid/rust-toolchain.toml", "rust-toolchain", ".cargo/config.toml",
+                     "fluid/.cargo/config", "fluid/crates/chip/.cargo/config.toml"]:
+            with self.subTest(path=path):
+                self.assertNotIn("skip", self.plan_for(path))
+
+    def test_plan_measures_target_and_patch_crates(self):
+        for path in ["fluid/crates/plat/src/lib.rs", "fluid/vendor/rayon/src/lib.rs"]:
+            with self.subTest(path=path):
+                self.assertNotIn("skip", self.plan_for(path))
+
+    def test_plan_sees_a_file_moved_out_of_the_chip_crate(self):
+        write(self.repo / "fluid/crates/chip/src/old.rs", "// x\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "add")
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "web").mkdir(exist_ok=True)
+        git(self.repo, "mv", "fluid/crates/chip/src/old.rs", "web/old.rs")
+        git(self.repo, "commit", "-q", "-m", "move")
+        head = git(self.repo, "rev-parse", "HEAD")
+        r = subprocess.run([sys.executable, str(self.repo / "perf/perf.py"), "plan"], capture_output=True, text=True, check=True,
+                           env={**os.environ, "EVENT": "pull_request", "GITHUB_SHA": head})
+        self.assertNotIn("skip=true", r.stdout)
 
     # ------------------------------------------------------------ publish
 

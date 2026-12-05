@@ -91,7 +91,12 @@ fn liberty(lib: &library::CellLib) -> String {
     for (k, v) in [("input_threshold_pct", 50), ("output_threshold_pct", 50), ("slew_lower_threshold_pct", 10), ("slew_upper_threshold_pct", 90)] {
         let _ = writeln!(s, "  {k}_rise : {v};\n  {k}_fall : {v};");
     }
-    s.push_str("  slew_derate_from_library : 1.0;\n  default_max_transition : 1.0;\n");
+    s.push_str("  slew_derate_from_library : 1.0;\n");
+    // Output pins carry the table's edges as limits, so a timer can flag
+    // every net that leaves the characterised box.
+    let limits = |t: &TimingTable| {
+        format!("      max_capacitance : {:.6};\n      max_transition : {:.6};\n", t.load[t.load.len() - 1] * 1e12, inv.slew[inv.slew.len() - 1] * 1e9)
+    };
     let _ = writeln!(
         s,
         "  lu_table_template (comb) {{\n    variable_1 : input_net_transition;\n    variable_2 : total_output_net_capacitance;\n    index_1 (\"{}\");\n    index_2 (\"{}\");\n  }}",
@@ -120,7 +125,7 @@ fn liberty(lib: &library::CellLib) -> String {
                 (CellKind::FullAdder, 0) => ("A^B^CI", "non_unate"),
                 _ => ("(A&B)|(A&CI)|(B&CI)", "positive_unate"),
             };
-            let _ = writeln!(s, "    pin ({name}) {{\n      direction : output;\n      function : \"{func}\";");
+            let _ = write!(s, "    pin ({name}) {{\n      direction : output;\n      function : \"{func}\";\n{}", limits(&ct.outs[o][0].rise));
             for (p, pn) in ins.iter().enumerate() {
                 let pt = &ct.outs[o][p];
                 arc(&mut s, "comb", pn, &format!("        timing_sense : {sense};"), &pt.rise, &pt.fall);
@@ -147,6 +152,7 @@ fn liberty(lib: &library::CellLib) -> String {
         );
     }
     s.push_str("    }\n    pin (Q) {\n      direction : output;\n      function : \"IQ\";\n");
+    s.push_str(&limits(&ff.clk_q_rise));
     arc(&mut s, "clock", "CK", "        timing_type : rising_edge;", &ff.clk_q_rise, &ff.clk_q_fall);
     s.push_str("    }\n  }\n}\n");
     s
@@ -236,12 +242,14 @@ fn main() {
     // Emergence's own timing, with the constraints of external/sta.tcl.
     let c = sta::Constraints { period: PERIOD, input_delay: INPUT_DELAY, wire_cap: WIRE, ..Default::default() };
     let t = sta::analyse(&n, &lib, &c);
+    let tw = sta::analyse(&n, &lib, &sta::Constraints { worst_slew: true, ..c });
     let axis = &lib.comb.cell(CellKind::Inv).outs[0][0].rise.load;
     let (lo, hi) = (axis[0], axis[axis.len() - 1]);
     let cert = lib.comb.cells.iter().flat_map(|c| c.outs.iter().flatten()).map(|p| p.rise.cert_error.max(p.fall.cert_error)).fold(0.0, f64::max);
     let driven: Vec<f64> = n.comb.insts.iter().flat_map(|i| i.outs.iter().map(|&o| t.loads[o])).chain(n.flops.iter().map(|f| t.loads[f.q])).collect();
     let mut r = format!("design {top}\ncells {:?}\ntransistors {}\n", n.cells(), n.transistors());
     let _ = writeln!(r, "constraints period_ps {:.1} clock_slew_ps {:.1} input_slew_ps {:.1} input_delay_ps {:.1} output_delay_ps {:.1} output_load_ff {:.1} wire_ff_per_fanout {:.1}", c.period * 1e12, c.clock_slew * 1e12, c.input_slew * 1e12, c.input_delay * 1e12, c.output_delay * 1e12, c.output_load * 1e15, c.wire_cap * 1e15);
+    let _ = writeln!(r, "min_period_worst_slew_ps {:.2} (endpoint {})", tw.min_period * 1e12, tw.endpoint);
     let _ = writeln!(r, "min_period_ps {:.2}\nmin_period_certificate_ps {:.2}\nsetup_slack_ps {:.2}\nhold_slack_ps {:.2}\nendpoint {}", t.min_period * 1e12, t.min_period_error * 1e12, t.setup_slack * 1e12, t.hold_slack * 1e12, t.endpoint);
     let _ = writeln!(r, "driven_nets {} above_table_load {} below_table_load {} max_load_ff {:.2} (table {:.0}-{:.0} fF)", driven.len(), driven.iter().filter(|&&l| l > hi).count(), driven.iter().filter(|&&l| l < lo).count(), driven.iter().cloned().fold(0.0, f64::max) * 1e15, lo * 1e15, hi * 1e15);
     let _ = writeln!(r, "worst_held_out_delay_error_pct {:.2}", cert * 100.0);

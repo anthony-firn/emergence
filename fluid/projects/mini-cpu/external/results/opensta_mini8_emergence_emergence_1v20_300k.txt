@@ -88,3 +88,70 @@ Path Type: min
              0.1777   slack (MET)
 
 
+== limits
+max slew
+
+Pin                                    Limit    Slew   Slack
+------------------------------------------------------------
+emg_g569/Y                              0.35    0.60   -0.25 (VIOLATED)
+
+max capacitance
+
+Pin                                    Limit     Cap   Slack
+------------------------------------------------------------
+emg_g569/Y                              0.01    0.19   -0.17 (VIOLATED)
+emg_ff2/Q                               0.01    0.07   -0.06 (VIOLATED)
+emg_ff3/Q                               0.01    0.06   -0.05 (VIOLATED)
+emg_g9/Y                                0.01    0.05   -0.04 (VIOLATED)
+emg_ff10/Q                              0.01    0.05   -0.04 (VIOLATED)
+emg_ff11/Q                              0.01    0.05   -0.04 (VIOLATED)
+emg_ff5/Q                               0.01    0.05   -0.04 (VIOLATED)
+emg_ff6/Q                               0.01    0.05   -0.04 (VIOLATED)
+emg_ff7/Q                               0.01    0.05   -0.04 (VIOLATED)
+emg_ff8/Q                               0.01    0.05   -0.04 (VIOLATED)
+emg_ff9/Q                               0.01    0.05   -0.04 (VIOLATED)
+emg_g13/Y                               0.01    0.05   -0.03 (VIOLATED)
+emg_ff0/Q                               0.01    0.04   -0.03 (VIOLATED)
+emg_ff1/Q                               0.01    0.04   -0.03 (VIOLATED)
+emg_ff4/Q                               0.01    0.04   -0.03 (VIOLATED)
+emg_g100/Y                              0.01    0.03   -0.02 (VIOLATED)
+emg_g103/Y                              0.01    0.03   -0.02 (VIOLATED)
+emg_g47/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g110/Y                              0.01    0.03   -0.02 (VIOLATED)
+emg_g117/Y                              0.01    0.03   -0.02 (VIOLATED)
+emg_g24/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g25/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g38/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g39/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g48/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g55/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g56/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g59/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g60/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g71/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g74/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g82/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g86/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g92/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g95/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g97/Y                               0.01    0.03   -0.02 (VIOLATED)
+emg_g0/Y                                0.01    0.03   -0.02 (VIOLATED)
+emg_g3/Y                                0.01    0.03   -0.01 (VIOLATED)
+emg_g189/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g193/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g197/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g201/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g205/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g209/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g213/Y                              0.01    0.02   -0.01 (VIOLATED)
+emg_g185/Y                              0.01    0.01   -0.00 (VIOLATED)
+emg_g6/Y                                0.01    0.01   -0.00 (VIOLATED)
+emg_ff44/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff45/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff46/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff47/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff48/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff49/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff50/Q                              0.01    0.01   -0.00 (VIOLATED)
+emg_ff51/Q                              0.01    0.01   -0.00 (VIOLATED)
+

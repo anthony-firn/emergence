@@ -107,7 +107,7 @@ one-to-one, so agreement on every (input, state) point is a proof. Up to
 | 8-bit barrel shifter | 126 NAND2, 18 INV | 540 | proven, 4096 |
 | 6-bit comparators and max | 9 FA, … | 668 | proven, 4096 |
 | traffic-light FSM (case, timer) | 6 DFF, … | 588 | proven, 256 |
-| mini8 CPU | 53 DFF, 7 FA, 403 NAND2, … | 3696 | sampled, 20 000 (54 state bits) |
+| mini8 CPU | 53 DFF, 7 FA, 403 NAND2, … | 3696 | sampled, 20 000 (54 state bits); **proven** with Yosys ([below](#checked-against-open-source-eda)) |
 
 Changing one gate's kind in a proven netlist is caught.
 
@@ -121,8 +121,14 @@ Resynthesis turns the ROM's 13-deep `?:` decode chain into a 4-level tree:
 | mini8 | before | after |
 |---|---|---|
 | transistors | 5642 | 3696 (−34 %) |
-| fmax (1.2 V, 300 K, 1 fF wires) | 321 MHz | 489 MHz (+52 %) |
+| fmax (1.2 V, 300 K, 1 fF wires)* | 321 MHz | 489 MHz (+52 %) |
 | energy per cycle (25 % activity) | 1.32 pJ | 1.16 pJ |
+
+\* Superseded: both fmax values were timed on the 1–12 fF tables, and
+mini8 has nets well above 12 fF, where `chip::sta` clamps. Characterised to
+250 fF, the "after" netlist runs at 417–431 MHz, about 420 MHz
+([below](#checked-against-open-source-eda)). The "before" figure and the
++52 % were not re-derived.
 
 The choice is depth-driven, so arithmetic designs can grow (the
 accumulator ALU gains 15 %).
@@ -209,7 +215,13 @@ package:
 | junction ≤ 105 °C | 77.1 °C [62.9, 97.8], met; loop settled in 10 iterations, existence proven |
 | power ≤ 15 W | 9.45 W [6.16, 13.58], met; leakage 51 mW |
 | no hold violations | 191 ps [166, 222], met |
-| fmax ≥ 1.1 × clock | 1.12 [0.93, 1.35], **undecided**: regulator tolerance 51 %, wire estimate 19 %, packaging (via temperature) 3 % |
+| fmax ≥ 1.1 × clock | 1.12* [0.93, 1.35], **undecided**: regulator tolerance 51 %, wire estimate 19 %, packaging (via temperature) 3 % |
+
+\* Superseded: this margin was computed with the 1–12 fF tables, which clamp
+mini8's heavily loaded nets. Scaled by the correction measured at 300 K
+([below](#checked-against-open-source-eda)), the margin is about 0.96–0.99.
+That is below 1, so **the 400 MHz clock is missed**. The project analysis has
+not yet been rerun on corrected tables.
 
 The critical path at 1.2 V, 337.5 K has 34 stages: instruction decode,
 the register-file multiplexer, a 7-stage ripple carry, the ALU select and
@@ -221,14 +233,20 @@ the zero flag.
 through Yosys, Icarus Verilog and OpenSTA, with the IHP SG13G2 open PDK for
 context (`projects/mini-cpu/external/run.py`):
 
-* Yosys **proves** mini8's netlist equal to the RTL (64 of 64 register and
-  output bits). The sampled check in §3 could only spot-check it.
-* On the same netlist and tables, OpenSTA agrees with §4's timing to 0.3 %
-  when every load is inside the table. In mini8, 55 nets exceed the 12 fF
-  table, where the timing above clamps. Characterised to 250 fF, mini8
-  reaches **431 MHz at 1.2 V and 300 K, not 489 MHz**.
-* Yosys + ABC on the same cells is 31 % smaller and 20 % faster than
-  `chip::synth`.
+* Yosys **proves** mini8's netlist equal to the RTL, by one-step induction
+  over 52 register bits and 12 outputs. The sampled check in §3 could only
+  spot-check it.
+* On add8, a registered adder whose loads all stay inside the table,
+  OpenSTA agrees with `chip::sta` within 0.3 % on the same netlist and
+  tables. With the new `worst_slew` option, they agree within 0.2 ps.
+* In mini8, 55 nets exceed the 12 fF table (and one net's slew leaves the
+  350 ps axis), where `chip::sta` clamps.
+  Characterised to 250 fF, mini8 reaches **417–431 MHz (about 420 MHz) at
+  1.2 V and 300 K, not 489 MHz**. The range is the slew convention: 431 MHz
+  carries the latest arrival's slew, which is not a bound, and 417 MHz the
+  worst slew, as OpenSTA does.
+* Yosys + ABC on the same cells is 31 % smaller than `chip::synth`, with a
+  20 % shorter period (25 % higher fmax).
 
 ## Honest limits
 

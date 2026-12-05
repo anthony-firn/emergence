@@ -14,29 +14,30 @@ with Emergence:
 * the **IHP SG13G2** open PDK (130 nm, 1.2 V core) gives a real standard-cell
   library for context.
 
-Run it with `python3 fluid/projects/mini-cpu/external/run.py` (about 50 s).
-The numbers below are in `fluid/projects/mini-cpu/external/results/`.
+Run it with `python3 fluid/projects/mini-cpu/external/run.py` (about 50 s;
+it fails if the equivalence is not proven). The numbers below are in
+`fluid/projects/mini-cpu/external/results/`.
 
 ## Summary
 
 | check | result |
 |---|---|
-| mini8 gate netlist = RTL (Yosys `equiv_make`/`equiv_simple`/`equiv_induct`) | **proven**: 64 of 64 register and output bits. It was "sampled, 20 000 points". |
+| mini8 gate netlist = RTL (Yosys `equiv_make` + `equiv_induct`) | **proven**: 52 register bits and 12 output bits, by one-step induction. The flow's own check only sampled 20 000 points. |
 | Does the proof catch errors? 20 single-gate mutants | 19 caught. The 20th is in dead logic and really is equivalent. |
 | 120 cycles of Fibonacci (Icarus Verilog) | RTL, Emergence netlist and two Yosys netlists give identical traces |
 | Reset from an unknown power-up state (4-state simulation) | Emergence's netlist needs **2** reset cycles; the RTL and Yosys netlists need 1 |
-| STA engine: same netlist, same tables | OpenSTA agrees within 0.3 % in the table box, and within 0.2 ps once the slew convention matches |
-| mini8 clock in `chip.md` (489 MHz) | **12 % optimistic**: 55 nets load a cell beyond the 12 fF table and STA clamps. 431 MHz with cells characterised to 250 fF. |
-| Synthesis on the same cells: Yosys + ABC vs `chip::synth` | Yosys + ABC: 31 % fewer transistors (2550 vs 3696) and a 20 % shorter minimum period |
+| STA engine: same netlist, same tables | OpenSTA agrees within 0.3 % on a design whose loads all stay in the table (add8). With `chip::sta`'s new `worst_slew` option the two agree within 0.2 ps. |
+| mini8 clock in `chip.md` (489 MHz) | **Optimistic.** 55 nets carry loads beyond the 12 fF table, and the slews they cause can leave the slew axis; `chip::sta` clamps those lookups. With cells characterised to 250 fF the clock is **417–431 MHz (about 420 MHz)**. |
+| Synthesis on the same cells: Yosys + ABC vs `chip::synth` | Yosys + ABC: 31 % fewer transistors (2550 vs 3696) and a 20 % shorter period (25 % higher fmax) |
 
 ## Setup
 
-| tool | version | install (user space, no root) |
+| tool | version (conda package) | install (user space, no root) |
 |---|---|---|
-| Yosys (+ ABC) | 0.71 | `conda create -p ENV -c conda-forge yosys=0.71 iverilog=13_0` |
-| Icarus Verilog | 13.0 | same environment |
-| OpenSTA | 2.5.0 | `conda create -p ENV2 -c litex-hub -c defaults openroad` (2024 build; provides `sta`) |
-| IHP SG13G2 | commit `e73adb4` | `external/fetch_ihp.sh`. It downloads four cell-library files (1.9 MB, Apache-2.0) into a cache and checks their hashes. Nothing from the PDK is committed. |
+| Yosys (+ ABC) | 0.71 (`yosys=0.71=py312h51a3fdd_2`) | `conda create -p ENV -c conda-forge yosys=0.71 iverilog=13_0` |
+| Icarus Verilog | 13.0 (`iverilog=13_0=h44a529a_1`) | same environment |
+| OpenSTA | 2.5.0, inside `openroad=2.0_12381_g01bba3695=20240223_100318_py310` (litex-hub) | `conda create -p ENV2 -c litex-hub -c defaults openroad=2.0_12381_g01bba3695=20240223_100318_py310`; provides `sta` |
+| IHP SG13G2 | commit `e73adb4` | `external/fetch_ihp.sh`. It downloads four cell-library files (1.9 MB, Apache-2.0) into a cache and checks their hashes before using them. Nothing from the PDK is committed. |
 
 The two environments take 1.4 GB. `fluid/crates/chip/examples/export_eda.rs`
 writes the inputs:
@@ -48,7 +49,9 @@ writes the inputs:
 * the characterised library (`chip::library`, 1.2 V, 300 K) as Liberty.
   Delays are 50 %–50 % and slews 10 %–90 %, as characterised. Setup and hold
   are the flip-flop's scalar values. Area is the transistor count, because
-  there is no layout;
+  there is no layout. Every output pin carries the table's edges as
+  `max_capacitance` and `max_transition`, so OpenSTA flags any net outside
+  the characterised range;
 * `chip::sta`'s own result under the constraints `external/sta.tcl` gives
   OpenSTA. Those are a 2.5 ns ideal clock, 80 ps clock and input slews,
   100 ps input delay, 5 fF on each output and 1 fF of wire per fan-out pin.
@@ -56,14 +59,19 @@ writes the inputs:
 ## 1. Formal equivalence
 
 Yosys reads `mini8.v` itself ("gold"). Emergence's netlist on the cell models
-is the "gate" design. `equiv_make` pairs signals by name: the registers `pc`,
-`acc`, `r0`–`r3` and `port`, and the outputs `out` and `at`, 64 bits in all.
-`equiv_simple` proves 8 of them. `equiv_induct` proves the other 56 by
-induction: if every pair is equal in one cycle, it is equal in the next. The
-induction runs over the whole state space, not only states reachable from
-reset. So the netlist implements the RTL as an independent Verilog frontend
-reads it. The flow's own check (`chip::equiv`) shares Emergence's parser and
-could only sample mini8's 2^54 states.
+is the "gate" design. `equiv_make` pairs signals by name: 52 register bits
+(`pc`, `acc`, `r0`–`r3`, `port`) and the 12 output bits of `out` and `at`.
+`equiv_induct -seq 1` proves all 64 pairs by one-step induction: if every
+pair agrees in one cycle, it agrees in the next. The induction runs over the
+whole state space, not only states reachable from reset.
+`equiv_status -assert` fails the run unless every pair is proven. This is the
+register-mapped check that commercial equivalence checkers run.
+
+Every register resets synchronously. So after one reset cycle, from any
+binary power-up state, the netlist behaves like the RTL. The RTL is read here
+by an independent Verilog frontend. The flow's own check (`chip::equiv`)
+shares Emergence's parser and could only sample mini8's 2^54 combinations of
+53 state bits and the reset input. Section 2 covers 4-state x behaviour.
 
 **Does the proof catch errors?** Twenty randomly chosen 2-input gates were
 each changed to another kind (NAND2↔NOR2, XOR2→NAND2), and each changed
@@ -71,10 +79,10 @@ netlist was checked again. 19 fail the proof. The survivor is a gate that
 updates the `zero` flag. The ROM never holds a `JZ`, so synthesis correctly
 removed the only reader of `zero`. The flag and its update logic (one
 flip-flop and its input logic) are dead, and the changed netlist really is
-equivalent. Yosys does not pair `zero` for the same reason. The flow's
-reported critical path ends at this dead register. The worst path to a live
-register (`acc[7]`) is about 20 ps shorter, so this barely changes the
-minimum period.
+equivalent. Yosys removes the unread flag before pairing, so `zero` is not
+among the 64. The flow's reported critical path ends at this dead register.
+The worst path to a live register (`acc[7]`) is 20 ps shorter, so this barely
+changes the minimum period.
 
 ## 2. Simulation
 
@@ -105,11 +113,11 @@ fix this.
 
 ## 3. Static timing: one netlist, one set of tables, two engines
 
-| design | tables | `chip::sta` | OpenSTA | difference |
+| design | tables | `chip::sta` (default) | `chip::sta` (`worst_slew`) | OpenSTA |
 |---|---|---|---|---|
-| add8: registered 8-bit adder, every load inside the table | flow's own (1–12 fF) | 981.8 ps | 984.4 ps | +0.26 % |
-| mini8 | flow's own (1–12 fF) | 2044.7 ps (489 MHz) | 2488.0 ps (402 MHz) | +21.7 % |
-| mini8 | wide (1–250 fF, 15 ps–1 ns) | 2321.9 ps (431 MHz) | 2396.3 ps (417 MHz) | +3.2 % |
+| add8: registered 8-bit adder, every load inside the table | flow's own (1–12 fF, 15–350 ps) | 981.8 ps | 984.38 ps | 984.4 ps |
+| mini8 | flow's own | 2044.7 ps (489 MHz) | 2066.4 ps | 2488.0 ps (402 MHz) |
+| mini8 | wide (1–250 fF, 15 ps–1 ns) | 2321.9 ps (431 MHz) | 2396.48 ps | 2396.3 ps (417 MHz) |
 
 Minimum clock period. Hold slack agrees in every case to the 0.1 ps OpenSTA
 prints: 97.2 ps on add8 and 177.7 ps on mini8. OpenSTA checks hold only at
@@ -117,42 +125,56 @@ flip-flops here, as `chip::sta` does.
 
 **Two differences, both making `chip::sta` optimistic.**
 
-1. **Loads beyond the table.** The library is characterised for 1–12 fF. In
-   mini8, 55 of 745 driven nets are heavier. The inverted reset drives 52
-   pins (186 fF), the `pc` bits up to 18 and decoded instruction signals 13
-   to 14.
-   `chip::sta` clamps such lookups at 12 fF, while OpenSTA extrapolates
-   linearly. Neither is valid outside the characterised range. So the cells
-   were characterised again on a wider grid (loads to 250 fF, slews to 1 ns),
-   using the flow's own transistor-level engine and held-out points in the new
-   region; this takes 20 s (`export_eda ... wide`). On that grid no lookup
-   leaves the table, and `chip::sta` gives 2321.9 ps (±93 ps interpolation
-   certificate; worst held-out error 7.0 %). The clamped 2044.7 ps was
-   **12 % too short**, so the clock frequency was 13 % too high. In OpenSTA,
-   linear extrapolation overshoots by 4 % (2488 ps against 2396 ps). The flow
-   has an unfold indicator for this case (`TimingTable::contains`,
-   `gates.md` §6), but `chip::sta` does not call it.
-2. **Slew merging.** Where several inputs reach a gate, `chip::sta` carries
-   the slew of the latest-arriving input. OpenSTA, like other graph-based
-   STA tools, carries the worst slew over all inputs. The second is
-   conservative. The first is not a bound: an earlier arrival with a slower
-   edge can arrive later at the next stage. Changing that one line of
-   `chip::sta` to the worst slew (a diagnostic, not committed:
-   `a.slew_late[edge] = a.slew_late[edge].max(s)` above the arrival test)
-   gives 2396.48 ps on mini8 (OpenSTA 2396.3) and 984.38 ps on add8 (OpenSTA
-   984.4).
+1. **Lookups beyond the table.** The library is characterised for loads of
+   1–12 fF and input slews of 15–350 ps. In mini8, 55 of 745 driven nets
+   carry more than 12 fF. OpenSTA flags the same 55 from the Liberty's
+   `max_capacitance`. The inverted reset drives 52 pins (186 fF), the `pc`
+   bits up to 18 and decoded instruction signals 13 to 14. The reset net's
+   slew also leaves the slew axis (0.60 ns). `chip::sta` clamps such lookups
+   at the table edge; OpenSTA extrapolates linearly. Neither is valid
+   outside the characterised range. So the cells were characterised again
+   on a wider grid (loads to 250 fF, slews to 1 ns), using the flow's own
+   transistor-level engine, with held-out points in the new region; this
+   takes 20 s (`export_eda ... wide`). On that grid no lookup leaves the
+   table (OpenSTA flags nothing), and `chip::sta` gives 2321.9 ps (±93 ps
+   interpolation certificate; worst held-out error 7.0 %). The clamped
+   2044.7 ps was **12 % too short**, so the clock frequency was 14 % too
+   high. In OpenSTA, linear extrapolation overshoots by 4 % (2488 ps against
+   2396 ps). The flow has an unfold indicator for this case
+   (`TimingTable::contains`, `gates.md` §6), but `chip::sta` does not call
+   it.
+2. **Slew merging.** Where several inputs reach a gate, `chip::sta` by
+   default carries the slew of the latest-arriving input. OpenSTA, like
+   other graph-based STA tools, carries the worst slew over all inputs. The
+   second is conservative. The first is not a bound: an earlier arrival with
+   a slower edge can arrive later at the next stage. `chip::sta` now has
+   this as an option, `Constraints::worst_slew` (off by default; setup
+   paths only). With it, `chip::sta` matches OpenSTA within 0.2 ps on mini8
+   (2396.48 vs 2396.3 ps) and add8 (984.38 vs 984.4 ps).
+   `chip/tests/timing.rs` checks the add8 value against OpenSTA's.
 
-With both made equal, the two engines agree to 0.2 ps. That checks
+With both made equal, the two engines agree within 0.2 ps. That checks
 `chip::sta`'s algorithm and the Liberty translation: rise and fall arcs,
 unateness of the inverting, XOR and full-adder arcs, setup and hold, and
 loads.
 
-**For mini8 this lowers the clock in `chip.md`.** At 1.2 V and 300 K, mini8
-reaches 431 MHz, not 489 MHz. With worst-slew merging it is 417 MHz. The
-mini-cpu project's clock margin (fmax/clock = 1.12 at 400 MHz, `chip.md` §7)
-was computed with the clamped tables. If the same 12 % applies at that
-corner, the margin falls to about 0.99 and misses its 1.1 target. That
-corner was not recomputed here.
+**For mini8 this lowers the clock in `chip.md`.** At 1.2 V and 300 K, with
+cells characterised to 250 fF, mini8 reaches **417–431 MHz, about 420 MHz**,
+not 489 MHz. The range is the slew convention. 431 MHz carries the latest
+arrival's slew, which is not a bound. 417 MHz carries the worst slew, as
+OpenSTA does. The worst path to a live register (`acc[7]`, 2376.0 ps) gives
+421 MHz.
+
+The mini-cpu project's clock margin (fmax/clock = 1.12 at 400 MHz and
+337.5 K, `chip.md` §7) was computed with the clamped tables. Scaled by this
+correction it becomes about 0.96–0.99. That is below 1, so the 400 MHz clock
+is missed. The project analysis was not recomputed here.
+
+The browser demo (`emergence-web`) times mini8 with `chip::sta` on the
+precomputed 1–12 fF corner libraries (`web/cad/data/chip-corners.json`), so
+it still shows the clamped clock. It will stay that way until `chip::sta`
+flags or avoids lookups outside the table, which is a follow-up to this
+work.
 
 ## 4. Synthesis: `chip::synth` against Yosys + ABC on the same cells
 
@@ -163,14 +185,16 @@ library has a buffer priced as two inverters. ABC did not use the buffer.
 
 | netlist | cells | flip-flops | transistors | min period (OpenSTA, wide tables) |
 |---|---|---|---|---|
-| `chip::synth` | 738 (205 INV, 403 NAND2, 59 NOR2, 11 XOR2, 7 FA) | 53 | 3696 | 2396 ps |
-| Yosys + ABC, Emergence cells | 461 (48 INV, 182 NAND2, 173 NOR2, 5 XOR2) | 53 | 2550 | 1910 ps |
+| `chip::synth` | 738 (205 INV, 403 NAND2, 59 NOR2, 11 XOR2, 7 FA) | 53 | 3696 | 2396 ps (417 MHz) |
+| Yosys + ABC, Emergence cells | 461 (48 INV, 182 NAND2, 173 NOR2, 5 XOR2) | 53 | 2550 | 1910 ps (524 MHz) |
 
 On the same cells, with the same timing tables and the same timing engine,
-Yosys + ABC is 31 % smaller and 20 % faster. `chip.md` already lists the
-synthesis as basic: no technology-independent optimisation beyond 6-input
-cones and no sizing. This measures the gap. Yosys also keeps 53 flip-flops,
-including the dead `zero` flag.
+Yosys + ABC is 31 % smaller. It has a 20 % shorter period (25 % higher
+fmax). `chip.md` already lists the synthesis as basic: no
+technology-independent optimisation beyond 6-input cones and no sizing. This
+measures the gap. Neither flow sizes cells or buffers nets. On the flow's own
+1–12 fF tables, 29 of the Yosys netlist's nets also exceed 12 fF. Yosys also
+keeps 53 flip-flops, including the dead `zero` flag.
 
 ## 5. Context: the same RTL on IHP SG13G2
 
@@ -178,7 +202,8 @@ Yosys + ABC maps mini8 onto IHP SG13G2 cells: 315 cells, 3102 transistors
 (counted from IHP's CDL netlists) and 4872 µm² of cell area. Flip-flops take
 53 % of that area; IHP's flip-flop has an asynchronous reset and 32
 transistors. With the same constraints, OpenSTA and IHP's typical library
-(1.2 V, 25 °C) give a 2747 ps minimum period (364 MHz).
+(1.2 V, 25 °C) give a 2747 ps minimum period (364 MHz), with no net beyond
+IHP's own limits.
 
 This is a different technology, real cell drive strengths and a Liberty from
 a production characterisation. Only the method is comparable. Emergence's
@@ -205,7 +230,8 @@ validation.
 ## What would fix the findings (not done here)
 
 * Characterise to the loads designs reach, or buffer high-fan-out nets, and
-  have `chip::sta` flag any lookup outside the table.
-* Carry the worst slew in `chip::sta`, or report both conventions.
+  have `chip::sta` flag any lookup outside the table. Then recompute
+  `chip.md`, the project and the browser demo.
+* Make `worst_slew` the default in `chip::sta`, or report both conventions.
 * Remove dead registers. Split on the reset first in cone resynthesis, so the
   netlist leaves reset without x in 4-state simulation.

@@ -127,3 +127,21 @@ fn static_timing_is_safe_and_tight_against_transistors() {
     // And not wildly pessimistic.
     assert!(hi >= 0.7 * t.min_period, "STA {:.1} ps vs transistor {:.1} ps", t.min_period * 1e12, hi * 1e12);
 }
+
+/// The add8 control design of `projects/mini-cpu/external/` keeps every
+/// lookup inside the tables. With OpenSTA's slew convention, chip::sta gives
+/// the minimum period OpenSTA 2.5.0 reports for the same netlist, Liberty and
+/// constraints (984.4 ps, printed to 0.1 ps; `external/results/timing.csv`).
+/// If the cells change, rerun `external/run.py` and update the number.
+#[test]
+fn worst_slew_matches_opensta_inside_the_tables() {
+    let lib = library::at(Corner::NOMINAL).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../projects/mini-cpu/external/add8.v");
+    let n = synthesize(&parse(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
+    let c = Constraints { period: 2.5e-9, input_delay: 100e-12, wire_cap: 1e-15, ..Default::default() };
+    let latest = analyse(&n, &lib, &c).min_period;
+    let worst = analyse(&n, &lib, &Constraints { worst_slew: true, ..c }).min_period;
+    println!("add8: latest-arrival slew {:.2} ps, worst slew {:.2} ps, OpenSTA 984.4 ps", latest * 1e12, worst * 1e12);
+    assert!((worst - 984.4e-12).abs() < 0.1e-12, "worst-slew period {:.2} ps vs OpenSTA 984.4 ps", worst * 1e12);
+    assert!(worst >= latest);
+}

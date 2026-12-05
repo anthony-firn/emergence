@@ -24,3 +24,7 @@ report_worst_slack -max -digits 4
 report_worst_slack -min -digits 4
 report_checks -path_delay max -fields {slew cap fanout} -digits 4
 report_checks -path_delay min -digits 4
+# Nets beyond the characterised tables (the Liberty's max_capacitance and
+# max_transition are the tables' edges).
+puts "== limits"
+report_check_types -max_capacitance -max_slew -violators

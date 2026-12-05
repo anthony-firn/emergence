@@ -66,8 +66,9 @@ def export():
 
 
 # Gold: Yosys's own reading of the RTL. Gate: Emergence's netlist on the cell
-# models. Registers carry the same names on both sides, so equiv_induct proves
-# the designs equal from any matching state (not only from reset).
+# models. Registers carry the same names on both sides; equiv_induct proves
+# by one-step induction that if every pair agrees in one cycle it agrees in
+# the next, from any state, not only from reset.
 EQUIV = """read_verilog {rtl}
 prep -top mini8
 async2sync
@@ -85,24 +86,25 @@ design -copy-from gold -as gold gold
 design -copy-from gate -as gate gate
 equiv_make gold gate equiv
 hierarchy -top equiv
-equiv_simple -seq 2
-equiv_induct -seq 2
-equiv_status
+equiv_induct -seq 1
+equiv_status {strict}
 """
 
 
-def prove(gate, tag):
-    code, out = yosys(EQUIV.format(rtl=RTL, cells=CELLS, gate=gate), os.path.join(B, f"equiv_{tag}.ys"))
+def prove(gate, tag, strict=False):
+    """(points, proven, unproven); with `strict`, Yosys itself fails unless all are proven."""
+    code, out = yosys(EQUIV.format(rtl=RTL, cells=CELLS, gate=gate, strict="-assert" if strict else ""),
+                      os.path.join(B, f"equiv_{tag}.ys"))
     m = re.search(r"Found (\d+) \$equiv cells.*?Of those cells (\d+) are proven and (\d+) are unproven", out, re.S)
     if code or not m:
-        sys.exit(f"yosys equivalence did not run ({tag}):\n{out[-2000:]}")
+        sys.exit(f"equivalence NOT proven or did not run ({tag}):\n{out[-2000:]}")
     return tuple(map(int, m.groups()))
 
 
 def equiv(mutants=20):
-    found, proven, unproven = prove(GATE, "emergence")
+    found, proven, unproven = prove(GATE, "emergence", strict=True)
     rows = [["netlist", "equiv_points", "proven", "unproven", "result"],
-            ["emergence", found, proven, unproven, "proven equivalent" if unproven == 0 else "NOT proven"]]
+            ["emergence", found, proven, unproven, "proven equivalent"]]
     # Teeth: change one 2-input gate's kind; the proof must fail.
     text = open(GATE).read().splitlines()
     sites = [i for i, l in enumerate(text) if re.match(r"\s+EMG_(NAND2|NOR2|XOR2) ", l)]
@@ -235,7 +237,8 @@ def sta():
     tool = shutil.which("sta") or shutil.which("openroad") or sys.exit("no OpenSTA (sta or openroad) on PATH")
     ilib = os.path.join(d, "sg13g2_stdcell_typ_1p20V_25C.lib")
     yemg = os.path.join(B, "mini8_yosys_abc_emergence_cells.v")
-    rows = [["design", "netlist", "liberty", "engine", "min_period_ps", "hold_slack_ps", "endpoint"]]
+    rows = [["design", "netlist", "liberty", "engine", "min_period_ps", "hold_slack_ps", "endpoint",
+             "nets_over_table_load", "nets_over_table_slew"]]
     for design, net, lib, own in [
         ("add8", os.path.join(B, "add8_emergence.v"), ELIB, "add8_emergence_sta.txt"),
         ("mini8", GATE, ELIB, "mini8_emergence_sta.txt"),
@@ -248,8 +251,11 @@ def sta():
         libname = "ihp_sg13g2_typ_1v20_25c" if lib == ilib else os.path.basename(lib)[:-4]
         if own:
             st = open(os.path.join(R, own)).read()
-            rows.append([design, netname, libname, "chip::sta", float(re.search(r"min_period_ps ([\d.]+)", st).group(1)),
-                         float(re.search(r"hold_slack_ps (-?[\d.]+)", st).group(1)), re.search(r"endpoint (.*)", st).group(1)])
+            hold = float(re.search(r"hold_slack_ps (-?[\d.]+)", st).group(1))
+            for engine, key in [("chip::sta", "min_period_ps"), ("chip::sta worst slew", "min_period_worst_slew_ps")]:
+                m = re.search(key + r" ([\d.]+)(?: \(endpoint (.*)\))?", st)
+                ep = m.group(2) or re.search(r"^endpoint (.*)", st, re.M).group(1)
+                rows.append([design, netname, libname, engine, float(m.group(1)), hold, ep, "", ""])
         env = dict(os.environ, LIB=lib, NETLIST=net, TOP=design)
         out = run([tool, "-no_init", "-exit", os.path.join(HERE, "sta.tcl")], env=env)
         tag = f"{design}_{netname}_{libname}"
@@ -258,8 +264,13 @@ def sta():
             open(os.path.join(R, f"opensta_{tag}.txt"), "w").write(out[out.index("period_ns"):])
         period = float(re.search(r"^period_ns ([\d.]+)", out, re.M).group(1))
         setup, hold = (float(x) for x in re.findall(r"^worst slack (-?[\d.]+)", out, re.M)[:2])
+        # Violators of the Liberty's max_capacitance and max_transition.
+        checks = out.split("== limits")[1]
+        cap = checks.split("max capacitance")[1] if "max capacitance" in checks else ""
+        slew = checks.split("max capacitance")[0].split("max slew")[1] if "max slew" in checks else ""
+        over = [len(re.findall(r"\(VIOLATED\)", x)) for x in (cap, slew)]
         rows.append([design, netname, libname, "OpenSTA", round((period - setup) * 1e3, 2), round(hold * 1e3, 2),
-                     re.search(r"^Endpoint: (\S+)", out, re.M).group(1)])
+                     re.search(r"^Endpoint: (\S+)", out, re.M).group(1), *over])
     write_csv("timing.csv", rows)
 
 

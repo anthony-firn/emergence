@@ -2,6 +2,7 @@ design mini8
 cells {"DFF": 53, "FA": 7, "INV": 205, "NAND2": 403, "NOR2": 59, "XOR2": 11}
 transistors 3696
 constraints period_ps 2500.0 clock_slew_ps 80.0 input_slew_ps 80.0 input_delay_ps 100.0 output_delay_ps 0.0 output_load_ff 5.0 wire_ff_per_fanout 1.0
+min_period_worst_slew_ps 2396.48 (endpoint zero (setup))
 min_period_ps 2321.90
 min_period_certificate_ps 93.49
 setup_slack_ps 178.10

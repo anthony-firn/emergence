@@ -684,12 +684,20 @@ impl Ctx<'_> {
                     }
                 }
                 Stmt::Case(sel, arms, default) => {
-                    // A priority chain: the first matching arm wins.
+                    // A priority chain: the first matching arm wins. The
+                    // selector and every label compare at the widest of them
+                    // all (IEEE 1364-2005 9.5): OR-ing a zero that wide makes
+                    // `==` evaluate both sides at that width.
+                    let mut ow = width(self.m, sel)?;
+                    for l in arms.iter().flat_map(|a| &a.0) {
+                        ow = ow.max(width(self.m, l)?);
+                    }
+                    let widen = |e: &Expr| Box::new(Expr::Binary("|", Box::new(e.clone()), Box::new(Expr::Const(0, Some(ow)))));
                     let mut chain: Vec<(Expr, Vec<Stmt>)> = Vec::new();
                     for (labels, body) in arms {
                         let mut cond: Option<Expr> = None;
                         for l in labels {
-                            let eq = Expr::Binary("==", Box::new(sel.clone()), Box::new(l.clone()));
+                            let eq = Expr::Binary("==", widen(sel), widen(l));
                             cond = Some(match cond {
                                 None => eq,
                                 Some(c) => Expr::Binary("||", Box::new(c), Box::new(eq)),

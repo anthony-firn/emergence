@@ -155,12 +155,17 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Stmt::Case(sel, arms, default) => {
-                    let sw = width(self.m, sel)?;
+                    // The selector and every label at the widest of them all
+                    // (IEEE 1364-2005 9.5), not pairwise.
+                    let mut ow = width(self.m, sel)?;
+                    for l in arms.iter().flat_map(|a| &a.0) {
+                        ow = ow.max(width(self.m, l)?);
+                    }
+                    let s = self.eval(sel, ow)?;
                     let mut hit = None;
                     'arms: for (labels, body) in arms {
                         for l in labels {
-                            let ow = sw.max(width(self.m, l)?);
-                            if self.eval(sel, ow)? == self.eval(l, ow)? {
+                            if s == self.eval(l, ow)? {
                                 hit = Some(body);
                                 break 'arms;
                             }

@@ -60,3 +60,49 @@ fn localparams_keep_their_width() {
                   endmodule";
     assert_eq!(outputs(ranged, &[0])["o0"], 0x1e);
 }
+
+/// `chip-fuzz designs --oracle both`, seed 2 case 24 and (with `--wide`)
+/// seed 3 case 190: `case` compared the selector with each label at the
+/// wider of the two, where Verilog sizes the selector and all labels to the
+/// widest of them. Here `-i2` is 4 bits wide, so for i2 = 1 it is 4'hf and
+/// the second arm is taken; pairwise, `-i2` was 1 bit and matched `i2`.
+#[test]
+fn case_compares_at_the_widest_label() {
+    let src = "module fz(input clk, input rst, input i2, output reg r0);
+                 always @(posedge clk)
+                   if (rst) r0 <= 1'h0;
+                   else case (-i2)
+                     i2: r0 <= 1'h1;
+                     4'hf: r0 <= r0;
+                   endcase
+               endmodule";
+    let m = parse(src).unwrap();
+    let n = synthesize(&m).unwrap();
+    let stim = Stimulus { init: vec![0], cycles: vec![vec![0, 1]] };
+    assert!(cosim(&m, &n, &stim).unwrap().is_none());
+    assert_eq!(rtl_trace(&m, &stim).unwrap()[0].next["r0"], 0);
+    assert!(check(&m, &n, 0).unwrap().mismatch.is_none());
+}
+
+/// `chip-fuzz designs --oracle both --seed 2`, case 1656, kept although
+/// Emergence was right: Yosys 0.52 took the first arm, Icarus and the
+/// interpreter did not. The case is 3 bits wide (the `3'h0` label), so the
+/// label is -(3'b001) = 3'b111, not the selector's 3'b001.
+#[test]
+fn case_labels_are_evaluated_at_the_case_width() {
+    let src = "module fz(input clk, input rst, input i0, output o0, output reg r0);
+                 assign o0 = i0;
+                 always @(posedge clk)
+                   if (rst) r0 <= 1'h0;
+                   else case (1'h1 || rst)
+                     -(12'h21d >= 4'h9): r0 <= i0;
+                     3'h0, 1'h0: begin end
+                     default: begin end
+                   endcase
+               endmodule";
+    let m = parse(src).unwrap();
+    let n = synthesize(&m).unwrap();
+    let stim = Stimulus { init: vec![0], cycles: vec![vec![1, 0], vec![0, 1], vec![0, 0]] };
+    assert!(cosim(&m, &n, &stim).unwrap().is_none());
+    assert!(rtl_trace(&m, &stim).unwrap().iter().all(|s| s.next["r0"] == 0));
+}

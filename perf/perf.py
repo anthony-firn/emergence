@@ -602,15 +602,21 @@ def nice_ticks(lo, hi, integer=False, n=4):
     return [round(t, 12) for t in ticks]
 
 
-def chart(title, unit, records, series, fmt_v, band=None, integer=False, marks=()):
+def chart(title, unit, records, series, fmt_v, band=None, integer=False, marks=(), min_span=0.0):
     """A line chart over commits. series: [(name, [value or None])];
     band: [(lo, hi) or None] drawn as a wash behind series 1; marks: QoR
-    steps from `steps`, drawn as vertical rules."""
+    steps from `steps`, drawn as vertical rules; min_span: the y-axis covers at
+    least this fraction of the largest value, centred on the data, so noise
+    far below it draws flat."""
     W, H, L, R, T, B = 400, 170, 58, 64, 10, 22
     n = len(records)
     xs = [L + (W - L - R) * (i / (n - 1) if n > 1 else 0.5) for i in range(n)]
     vals = [v for _, vs in series for v in vs if v is not None] + [x for b in (band or []) if b for x in b]
-    ticks = nice_ticks(min(vals), max(vals), integer) if vals else [0, 1]
+    lo, hi = (min(vals), max(vals)) if vals else (0, 1)
+    if hi - lo < min_span * abs(hi):
+        mid, half = (lo + hi) / 2, min_span * abs(hi) / 2
+        lo, hi = mid - half, mid + half
+    ticks = nice_ticks(lo, hi, integer)
     y0, y1 = ticks[0], ticks[-1]
     y = lambda v: T + (H - T - B) * (1 - (v - y0) / (y1 - y0))
     out = [f'<svg viewBox="0 0 {W} {H}" role="img" aria-label="{html.escape(title)}">']
@@ -689,7 +695,8 @@ def render_html(records):
         chart("Logic depth", "cells on the longest path", records, [("", [get(r, "qor", "logic_depth") for r in records])], lambda v: f"{v:.0f}", integer=True, marks=marks),
     ]
     ins = [chart(s.replace("characterise.", "characterise "), "instructions" + (", 1.20 V 300 K" if s[:4] in ("char", "sta", "powe") else ""),
-                 records, [("", [get(r, "instructions", s) for r in records])], fmt_count, marks=marks)
+                 records, [("", [get(r, "instructions", s) for r in records])], fmt_count, marks=marks,
+              min_span=2 * THRESHOLD_PCT / 100)
            for s in ["total", "characterise", *GATED[1:]]]
     walls = []
     for s in ["total", "characterise", "equiv", "activity", "synth", "simulate"]:

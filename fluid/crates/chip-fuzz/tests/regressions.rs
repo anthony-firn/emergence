@@ -43,3 +43,20 @@ fn oversized_literals_are_truncated() {
                endmodule";
     assert_eq!(outputs(src, &[0])["o0"], 0b000);
 }
+
+/// `chip-fuzz designs --oracle both --seed 1`, case 22: a localparam was an
+/// unsized number, so `~P0` was 1 bit wide instead of P0's 2.
+#[test]
+fn localparams_keep_their_width() {
+    let src = "module fz(input i0, output [3:0] o0);
+                 localparam P0 = 2'h0;
+                 assign o0 = {1{~P0}};
+               endmodule";
+    assert_eq!(outputs(src, &[0])["o0"], 0b0011);
+    // By the standard: a range sets the width (4'b0001).
+    let ranged = "module fz(input i0, output [7:0] o0);
+                    localparam [3:0] P0 = 2'h1;
+                    assign o0 = {P0, ~P0};
+                  endmodule";
+    assert_eq!(outputs(ranged, &[0])["o0"], 0x1e);
+}

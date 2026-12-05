@@ -179,7 +179,8 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
 struct P {
     t: Vec<(Tok, usize)>,
     i: usize,
-    params: BTreeMap<String, u128>,
+    /// Parameter values and widths (None: unsized).
+    params: BTreeMap<String, (u128, Option<usize>)>,
 }
 
 impl P {
@@ -227,7 +228,7 @@ impl P {
     fn eval_const(&self, e: &Expr) -> Result<u128, String> {
         Ok(match e {
             Expr::Const(v, _) => *v,
-            Expr::Ident(n) => *self.params.get(n).ok_or(format!("line {}: `{n}` is not a constant", self.line()))?,
+            Expr::Ident(n) => self.params.get(n).ok_or(format!("line {}: `{n}` is not a constant", self.line()))?.0,
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.eval_const(a)?, self.eval_const(b)?);
                 match *op {
@@ -329,8 +330,8 @@ impl P {
             }
             Some(Tok::Id(n)) => {
                 self.i += 1;
-                if let Some(&v) = self.params.get(&n) {
-                    return Ok(Expr::Const(v, None));
+                if let Some(&(v, w)) = self.params.get(&n) {
+                    return Ok(Expr::Const(v, w));
                 }
                 Ok(Expr::Ident(n))
             }
@@ -430,6 +431,18 @@ impl P {
     }
 }
 
+/// Does a constant expression contain only sized literals?
+fn sized(e: &Expr) -> bool {
+    match e {
+        Expr::Const(_, w) => w.is_some(),
+        Expr::Ident(_) => false,
+        Expr::Slice(x, ..) | Expr::Repeat(_, x) | Expr::Unary(_, x) => sized(x),
+        Expr::Concat(p) => p.iter().all(sized),
+        Expr::Binary(_, a, b) => sized(a) && sized(b),
+        Expr::Cond(c, a, b) => sized(c) && sized(a) && sized(b),
+    }
+}
+
 /// Parse one module.
 pub fn parse(src: &str) -> Result<Module, String> {
     let mut p = P { t: lex(src)?, i: 0, params: BTreeMap::new() };
@@ -476,12 +489,21 @@ pub fn parse(src: &str) -> Result<Module, String> {
             return p.err("missing `endmodule`");
         }
         if p.eat("localparam") || p.eat("parameter") {
-            p.range()?;
+            let ranged = p.is("[");
+            let rw = p.range()?;
             loop {
                 let n = p.ident()?;
                 p.expect("=")?;
-                let v = p.const_expr()?;
-                p.params.insert(n, v);
+                let e = p.expr()?;
+                let v = p.eval_const(&e)?;
+                // As wide as its range, else as its value (IEEE 1364-2005
+                // 12.2); a value with an unsized literal stays unsized.
+                let w = if ranged { Some(rw) } else if sized(&e) { Some(crate::synth::width(&m, &e)?) } else { None };
+                let v = match w {
+                    Some(w) if w < 128 => v & ((1u128 << w) - 1),
+                    _ => v,
+                };
+                p.params.insert(n, (v, w));
                 if !p.eat(",") {
                     break;
                 }

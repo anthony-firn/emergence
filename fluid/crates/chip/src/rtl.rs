@@ -20,7 +20,7 @@
 //! `always @(posedge clk)` blocks of non-blocking assignments, `begin`/`end`,
 //! `if`/`else` and `case` on constants. Expressions: sized and unsized
 //! literals, bit and part selects, concatenation and replication, unary
-//! `~ ! - & | ^`, binary `& | ^ + - * == != < <= > >= << >> && ||` (unsigned;
+//! `~ ! - & | ^ ~& ~| ~^ ^~`, binary `& | ^ ^~ ~^ + - * == != < <= > >= << >> && ||` (unsigned;
 //! shifts and `*` by constants or small widths), and `?:`. Widths follow
 //! Verilog's context rules in simplified form: an operator's result is as
 //! wide as its widest operand (comparisons are one bit, `+` keeps the
@@ -91,7 +91,7 @@ enum Tok {
 }
 
 const SYMS: &[&str] = &[
-    "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "(", ")", "[", "]", "{", "}", ";", ",", ":", "?", "=", "+", "-", "*", "&", "|", "^",
+    "~&", "~|", "~^", "^~", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "(", ")", "[", "]", "{", "}", ";", ",", ":", "?", "=", "+", "-", "*", "&", "|", "^",
     "~", "!", "<", ">", "@", "#", ".",
 ];
 
@@ -275,7 +275,7 @@ impl P {
             &["||"],
             &["&&"],
             &["|"],
-            &["^"],
+            &["^", "^~", "~^"],
             &["&"],
             &["==", "!="],
             &["<", "<=", ">", ">="],
@@ -293,13 +293,26 @@ impl P {
                 Some(op) => {
                     self.i += 1;
                     let r = self.binary(level + 1)?;
-                    e = Expr::Binary(op, Box::new(e), Box::new(r));
+                    e = match op {
+                        // Bitwise XNOR: a ^ ~b, with ~b at the same context width.
+                        "^~" | "~^" => Expr::Binary("^", Box::new(e), Box::new(Expr::Unary("~", Box::new(r)))),
+                        _ => Expr::Binary(op, Box::new(e), Box::new(r)),
+                    };
                 }
                 None => return Ok(e),
             }
         }
     }
     fn unary(&mut self) -> Result<Expr, String> {
+        // NAND, NOR and XNOR reductions are single tokens: one bit, the
+        // logical NOT of the reduction (`~ &x`, with a space, is ~(&x)).
+        for (op, red) in [("~&", "&"), ("~|", "|"), ("~^", "^"), ("^~", "^")] {
+            if self.is(op) {
+                self.i += 1;
+                let e = self.unary()?;
+                return Ok(Expr::Unary("!", Box::new(Expr::Unary(red, Box::new(e)))));
+            }
+        }
         for op in ["~", "!", "-", "&", "|", "^"] {
             if self.is(op) {
                 self.i += 1;

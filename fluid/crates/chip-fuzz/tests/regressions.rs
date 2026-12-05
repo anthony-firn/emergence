@@ -106,3 +106,40 @@ fn case_labels_are_evaluated_at_the_case_width() {
     assert!(cosim(&m, &n, &stim).unwrap().is_none());
     assert!(rtl_trace(&m, &stim).unwrap().iter().all(|s| s.next["r0"] == 0));
 }
+
+/// `chip-fuzz designs --oracle both --unclaimed --seed 5`, case 202:
+/// `~|x` was read as `~(|x)`, as wide as its context, where Verilog's `~|`
+/// is the one-bit NOR reduction (likewise `~&`, `~^`, `^~`). The values are
+/// Icarus's and Yosys's on the same source in CI.
+#[test]
+fn negated_reductions_are_one_bit() {
+    let src = "module fz(input clk, input rst, input i0, output o0, output reg [1:0] r0);
+                 assign o0 = 1'h0;
+                 always @(posedge clk)
+                   if (rst) r0 <= 2'h0;
+                   else r0 <= ~|1'h0;
+               endmodule";
+    let m = parse(src).unwrap();
+    let stim = Stimulus { init: vec![0], cycles: vec![vec![0, 1]] };
+    assert_eq!(rtl_trace(&m, &stim).unwrap()[0].next["r0"], 0b01);
+    let all = "module t(input [7:0] a, output [7:0] y, output [7:0] z, output [7:0] u, output [7:0] v);
+                 assign y = ~&a;
+                 assign z = ^~a;
+                 assign u = ~^a;
+                 assign v = ~|a;
+               endmodule";
+    for (a, y, z) in [(0xff, 0, 1), (0x0f, 1, 1), (0x07, 1, 0)] {
+        let o = outputs(all, &[a]);
+        assert_eq!((o["y"], o["z"], o["u"], o["v"]), (y, z, z, 0), "a = {a:#x}");
+    }
+    assert_eq!(outputs(all, &[0])["v"], 1);
+    // A space makes two operators: ~(&a), as wide as the context.
+    assert_eq!(outputs("module t(input [7:0] a, output [7:0] y); assign y = ~ &a; endmodule", &[0x0f])["y"], 0xff);
+    // Binary XNOR, by the standard: bitwise, at the context width.
+    let x = "module t(input [3:0] a, input [1:0] b, output [3:0] y, output [3:0] z);
+               assign y = a ~^ b;
+               assign z = a ^~ b;
+             endmodule";
+    let o = outputs(x, &[0b1010, 0b10]);
+    assert_eq!((o["y"], o["z"]), (0b0111, 0b0111));
+}

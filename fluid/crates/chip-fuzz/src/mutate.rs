@@ -54,3 +54,47 @@ pub fn apply(n: &Netlist, mu: Mutation) -> Netlist {
     }
     n
 }
+
+impl Mutation {
+    pub fn inst(&self) -> usize {
+        match *self {
+            Mutation::Kind { inst, .. } | Mutation::StuckAt { inst, .. } => inst,
+        }
+    }
+}
+
+/// Which instances can affect a module output, through logic and
+/// flip-flops. A fault anywhere else (e.g. in the update logic of a register
+/// nothing reads, like mini8's `zero` flag) changes register state but no
+/// output.
+pub fn live(n: &Netlist) -> Vec<bool> {
+    let mut net = vec![false; n.comb.n_nets];
+    for (_, bits) in &n.outputs {
+        for &b in bits {
+            net[b] = true;
+        }
+    }
+    let mut inst = vec![false; n.comb.insts.len()];
+    loop {
+        let mut changed = false;
+        for f in &n.flops {
+            if net[f.q] && !net[f.d] {
+                net[f.d] = true;
+                changed = true;
+            }
+        }
+        // Instances are in topological order: one reverse pass per round.
+        for (i, c) in n.comb.insts.iter().enumerate().rev() {
+            if !inst[i] && c.outs.iter().any(|&o| net[o]) {
+                inst[i] = true;
+                changed = true;
+                for &x in &c.ins {
+                    net[x] = true;
+                }
+            }
+        }
+        if !changed {
+            return inst;
+        }
+    }
+}

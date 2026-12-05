@@ -126,6 +126,8 @@ struct MutantResult {
     /// Some input sequence from reset shows the fault (when the reachable
     /// states could be enumerated).
     from_reset: Option<bool>,
+    /// The faulty cell reaches no output (`mutate::live`).
+    dead: bool,
 }
 
 fn quantiles(mut v: Vec<usize>) -> String {
@@ -157,6 +159,7 @@ fn mutants(a: &Args) -> bool {
         all.truncate(a.get("--mutants", total));
         // Ground truth for faults seen from reset, where it can be enumerated.
         let reach = chip_fuzz::sim::reachable(&m, 200_000, 12);
+        let live = chip_fuzz::mutate::live(&n);
         let results = Mutex::new(vec![MutantResult::default(); all.len()]);
         let next = AtomicUsize::new(0);
         let example = Mutex::new(None);
@@ -175,7 +178,7 @@ fn mutants(a: &Args) -> bool {
                         example.lock().unwrap().get_or_insert((all[i], f));
                     }
                     let from_reset = reach.as_ref().map(|(states, vectors)| states.iter().any(|s| vectors.iter().any(|v| chip_fuzz::sim::step_differs(&m, &mn, s, v).unwrap())));
-                    results.lock().unwrap()[i] = MutantResult { fuzz, check: eq.mismatch.is_some(), exhaustive: eq.exhaustive, from_reset };
+                    results.lock().unwrap()[i] = MutantResult { fuzz, check: eq.mismatch.is_some(), exhaustive: eq.exhaustive, from_reset, dead: !live[all[i].inst()] };
                 });
             }
         });
@@ -208,6 +211,13 @@ fn mutants(a: &Args) -> bool {
                 states.len()
             );
         }
+        let dead: Vec<_> = res.iter().filter(|r| r.dead).collect();
+        println!(
+            "  in logic that reaches no output (seen only in register state): {}; caught by the fuzzer: {}; visible from reset: {}",
+            dead.len(),
+            dead.iter().filter(|r| r.fuzz.is_some()).count(),
+            dead.iter().filter(|r| r.from_reset == Some(true)).count()
+        );
         let f: Vec<_> = res.iter().filter_map(|r| r.fuzz).collect();
         println!("  cases to detection: {}", quantiles(f.iter().map(|x| x.0 as usize).collect()));
         println!("  first diverging cycle: {}", quantiles(f.iter().map(|x| x.1).collect()));

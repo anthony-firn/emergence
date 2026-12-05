@@ -227,6 +227,33 @@ def count_units(slots, work):
     return results
 
 
+def baseline_at(sha, qor):
+    """The baseline file's reason at a commit, and whether the commit's QoR
+    matches it; None before tracking began."""
+    try:
+        b = json.loads(git("show", f"{sha}:{BASELINE}"))
+    except subprocess.CalledProcessError:
+        return None
+    return {"reason": b.get("reason", ""), "matches": b.get("qor") == qor}
+
+
+def steps(records):
+    """For each record after the first whose QoR differs from the one before:
+    (index, intentional, text). Intentional means the commit changed the
+    baseline's reason and matches the new baseline: one reviewed edit."""
+    out = []
+    for i in range(1, len(records)):
+        prev, r = records[i - 1], records[i]
+        if r.get("qor") == prev.get("qor"):
+            continue
+        b, pb = r.get("baseline") or {}, prev.get("baseline") or {}
+        if b.get("matches") and b.get("reason") != pb.get("reason"):
+            out.append((i, True, f"baseline updated: {b['reason']}"))
+        else:
+            out.append((i, False, "QoR changed without a baseline update"))
+    return out
+
+
 def cmd_measure(a):
     """Per slot: one timed run, which also leaves the libraries for the
     `flow` count; the callgrind counts; then the other timed runs, alternating
@@ -264,6 +291,7 @@ def cmd_measure(a):
                 "instructions": counted[i]["counts"],
                 "seconds": {k: [r["seconds"][k] for r in runs[i]] for k in runs[i][0]["seconds"]},
                 "env": env,
+                "baseline": baseline_at(s["sha"], qors[0]),
             })
         (out / f"r{i}.json").write_text(json.dumps(rec, indent=1, sort_keys=True))
         print(f"r{i}: {rec['short']} {'error: ' + rec['error'] if 'error' in rec else 'ok'}")
@@ -346,6 +374,8 @@ def cmd_gate(a):
         reason = baseline.get("reason", "").strip()
         if not reason or reason == base_baseline.get("reason", "").strip() or reason.startswith("EDIT"):
             failures.append(f"`{BASELINE}` changed without a new `reason`")
+        else:
+            notes.append(f"intentional QoR change, baseline updated: {reason}")
         md += ["### Baseline updated in this PR", "", f"Reason: {reason or '(none)'}", "",
                diff_table(qor_diff(base_baseline["qor"], baseline["qor"]), "main", "this PR"), ""]
     if not diff:
@@ -383,7 +413,7 @@ def cmd_gate(a):
                 cells.append(f"{m:.3g} s [{lo:.3g}–{hi:.3g}]")
             md.append(f"| {s} | {cells[0]} | {cells[1]} |")
         md.append("")
-    md.append(f"Runner: {head['env']['cpu']}, {head['env']['image']}, {head['env']['rustc']}, glibc {head['env']['glibc']}.")
+    md.append(f"Runner: {head['env']['cpu']}, {head['env']['image']}, {head['env']['rustc']}, {head['env']['glibc']}.")
     verdict = "**PASS**" if not failures else "**FAIL**"
     md[1:1] = ["", f"{verdict}" + "".join(f"\n- {f}" for f in failures) + "".join(f"\n- note: {n}" for n in notes), ""]
     summary("\n".join(md))
@@ -452,9 +482,12 @@ def cmd_publish(a):
     data.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
     (data_dir / "index.html").write_text(render_html(records))
     md = [f"## Chip performance and QoR on main: {len(new)} new record(s), {len(records)} in all", ""]
-    for r in new:
-        if r["qor"] != load(ROOT / BASELINE)["qor"] and r["sha"] == os.environ.get("GITHUB_SHA"):
-            md += [f"**Warning**: QoR at `{r['short']}` differs from `{BASELINE}`.", ""]
+    fresh = {r["sha"] for r in new}
+    for i, intentional, text in steps(records):
+        if records[i]["sha"] in fresh:
+            changed = len(qor_diff(records[i - 1]["qor"], records[i]["qor"]))
+            md += [f"{'Intentional QoR step' if intentional else '**Warning**: unreviewed QoR change'} at "
+                   f"`{records[i]['short']}` ({changed} metrics): {text}.", ""]
     md += [markdown_table(records[-12:]), "",
            "Instructions: callgrind, one thread, nominal corner. Wall time: median of the timed runs, "
            "one thread, all three corners (noisy; not gated)."]
@@ -487,7 +520,7 @@ def markdown_table(records):
 
 PAGE_CSS = """
 .viz-root{color-scheme:light;--surface:#fff;--page:#f9f9f9;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;
- --s1:#257de0;--s2:#f47230;--s3:#00b894;--ring:rgba(11,11,11,.10)}
+ --s1:#257de0;--s2:#f47230;--s3:#00b894;--ring:rgba(11,11,11,.10);--critical:#dc3c3d}
 @media (prefers-color-scheme:dark){.viz-root{color-scheme:dark;--surface:#191919;--page:#0b0b0b;--ink:#efefef;--ink2:#9c9c9c;
  --grid:#303030;--axis:#474747;--s1:#338ced;--s2:#e76624;--s3:#00a888;--ring:rgba(255,255,255,.10)}}
 body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -520,6 +553,7 @@ for (const fig of document.querySelectorAll('figure[data-tip]')) {
     tip.replaceChildren();
     const h = document.createElement('b'); h.textContent = d.c[k]; tip.append(h);
     const s = document.createElement('div'); s.textContent = d.s[k]; tip.append(s);
+    if (d.m[k]) { const m = document.createElement('div'); m.textContent = d.m[k]; tip.append(m); }
     d.series.forEach((ser, j) => {
       const row = document.createElement('div'), key = document.createElement('i'), v = document.createElement('b');
       key.style.background = 'var(--s' + (j + 1) + ')'; v.textContent = ser.v[k] ?? '—';
@@ -554,9 +588,10 @@ def nice_ticks(lo, hi, integer=False, n=4):
     return [round(t, 12) for t in ticks]
 
 
-def chart(title, unit, records, series, fmt_v, band=None, integer=False):
+def chart(title, unit, records, series, fmt_v, band=None, integer=False, marks=()):
     """A line chart over commits. series: [(name, [value or None])];
-    band: [(lo, hi) or None] drawn as a wash behind series 1."""
+    band: [(lo, hi) or None] drawn as a wash behind series 1; marks: QoR
+    steps from `steps`, drawn as vertical rules."""
     W, H, L, R, T, B = 400, 170, 58, 64, 10, 22
     n = len(records)
     xs = [L + (W - L - R) * (i / (n - 1) if n > 1 else 0.5) for i in range(n)]
@@ -594,10 +629,17 @@ def chart(title, unit, records, series, fmt_v, band=None, integer=False):
     for k, (ey, label) in enumerate(ends):
         if all(abs(ey - o) >= 12 for m, (o, _) in enumerate(ends) if m != k):
             out.append(f'<text x="{W - R + 8}" y="{ey + 4:.1f}" style="fill:var(--ink)">{html.escape(label)}</text>')
+    last_label = -1e9
+    for i, intentional, _ in marks:
+        ink = "var(--ink2)" if intentional else "var(--critical)"
+        out.append(f'<line x1="{xs[i]:.1f}" x2="{xs[i]:.1f}" y1="{T}" y2="{H - B}" stroke="{ink}" stroke-width="1"/>')
+        if xs[i] - last_label >= 60:  # labels that would overlap are left to the tooltip
+            out.append(f'<text x="{xs[i] + 3:.1f}" y="{T + 8}" style="fill:{ink}">{"baseline" if intentional else "unreviewed"}</text>')
+            last_label = xs[i]
     out.append(f'<line class="cross" x1="0" x2="0" y1="{T}" y2="{H - B}" stroke="var(--axis)" stroke-width="1" style="display:none"/>')
     out.append("</svg>")
     tip = {"w": W, "x": [round(x, 1) for x in xs], "c": [f'{r["short"]} · {r["date"][:10]}' for r in records],
-           "s": [r["subject"][:70] for r in records],
+           "s": [r["subject"][:70] for r in records], "m": {i: text[:90] for i, _, text in marks},
            "series": [{"n": name if len(series) > 1 else "", "v": [None if v is None else fmt_v(v) for v in vs]} for name, vs in series]}
     if band:
         tip["series"].append({"n": "range of runs", "v": [None if b is None else f"{fmt_v(b[0])} – {fmt_v(b[1])}" for b in band]})
@@ -619,29 +661,31 @@ def get(r, *path):
 
 def render_html(records):
     g = lambda v: f"{v:.4g}"
+    marks = steps(records)
     corners = [(label, [get(r, "qor", f"{c}.sta_path_ps") for r in records]) for c, label in CORNERS.items()]
     over = [(label, [get(r, "qor", f"{c}.over_table") for r in records]) for c, label in CORNERS.items()]
     power = [(label, [get(r, "qor", f"{c}.total_mw") for r in records]) for c, label in CORNERS.items()]
     qor = [
-        chart("chip::sta critical path", "ps, as the engine reports it", records, corners, lambda v: f"{v:.0f}"),
-        chart("Nets loaded beyond their cell's table", "count; timing there is clamped", records, over, lambda v: f"{v:.0f}", integer=True),
-        chart("Total power at 400 MHz", "mW, 25 % input activity", records, power, lambda v: f"{v:.3f}"),
-        chart("Leakage at 1.20 V, 300 K", "µW", records, [("", [get(r, "qor", f"{NOMINAL}.leakage_uw") for r in records])], g),
-        chart("Transistors", "count", records, [("", [get(r, "qor", "transistors") for r in records])], lambda v: f"{v:,.0f}", integer=True),
-        chart("Cells", "count, DFF included", records, [("", [get(r, "qor", "cells.total") for r in records])], lambda v: f"{v:,.0f}", integer=True),
-        chart("Logic depth", "cells on the longest path", records, [("", [get(r, "qor", "logic_depth") for r in records])], lambda v: f"{v:.0f}", integer=True),
+        chart("chip::sta critical path", "ps, as the engine reports it", records, corners, lambda v: f"{v:.0f}", marks=marks),
+        chart("Nets loaded beyond their cell's table", "count; timing there is clamped", records, over, lambda v: f"{v:.0f}", integer=True, marks=marks),
+        chart("Total power at 400 MHz", "mW, 25 % input activity", records, power, lambda v: f"{v:.3f}", marks=marks),
+        chart("Leakage at 1.20 V, 300 K", "µW", records, [("", [get(r, "qor", f"{NOMINAL}.leakage_uw") for r in records])], g, marks=marks),
+        chart("Transistors", "count", records, [("", [get(r, "qor", "transistors") for r in records])], lambda v: f"{v:,.0f}", integer=True, marks=marks),
+        chart("Cells", "count, DFF included", records, [("", [get(r, "qor", "cells.total") for r in records])], lambda v: f"{v:,.0f}", integer=True, marks=marks),
+        chart("Logic depth", "cells on the longest path", records, [("", [get(r, "qor", "logic_depth") for r in records])], lambda v: f"{v:.0f}", integer=True, marks=marks),
     ]
     ins = [chart(s.replace("characterise.", "characterise "), "instructions" + (", 1.20 V 300 K" if s[:4] in ("char", "sta", "powe") else ""),
-                 records, [("", [get(r, "instructions", s) for r in records])], fmt_count)
+                 records, [("", [get(r, "instructions", s) for r in records])], fmt_count, marks=marks)
            for s in ["total", "characterise", *GATED[1:]]]
     walls = []
     for s in ["total", "characterise", "equiv", "activity", "synth", "simulate"]:
         w = [wall(r, s) for r in records]
         walls.append(chart(f"{s}", "seconds, median and range of runs" + (", 3 corners" if s in ("total", "characterise") else ""),
                            records, [("median", [x[0] if x else None for x in w])], lambda v: f"{v:.3g}",
-                           band=[(x[1], x[2]) if x else None for x in w]))
+                           band=[(x[1], x[2]) if x else None for x in w], marks=marks))
     rows = []
-    for r in reversed(records):
+    step_text = {i: ("" if ok else "UNREVIEWED: ") + text for i, ok, text in marks}
+    for n, r in reversed(list(enumerate(records))):
         q = r["qor"]
         equiv = f"{q['equiv.points']:,} {'proof' if q['equiv.exhaustive'] else 'sampled'}{'' if q['equiv.ok'] else ' MISMATCH'}"
         cells = [f'<td class="l"><code>{r["short"]}</code></td><td class="l">{r["date"][:10]}</td>'
@@ -650,7 +694,7 @@ def render_html(records):
         cells += [f"<td>{v}</td>" for v in (cell(r, f"{NOMINAL}.over_table", ""), cell(r, f"{NOMINAL}.total_mw", ".4f"),
                                             cell(r, "transistors", ","), cell(r, "cells.total", ","), cell(r, "logic_depth", ""),
                                             equiv, fmt_count(r["instructions"]["total"]), f"{wall(r, 'total')[0]:.3g}")]
-        cells.append(f'<td class="l">{html.escape(r["env"]["cpu"])}</td>')
+        cells.append(f'<td class="l">{html.escape(r["env"]["cpu"])}</td><td class="l">{html.escape(step_text.get(n, ""))}</td>')
         rows.append("<tr>" + "".join(cells) + "</tr>")
     latest = records[-1]
     env = latest["env"]
@@ -667,7 +711,9 @@ Method and noise: <code>analysis/chip_perf.md</code>.</p>
 <p>Deterministic: the same source and toolchain give the same bits. A pull request that changes any of these numbers fails
 until it updates <code>{BASELINE}</code> with a reason. The critical path is what <code>chip::sta</code> reports, not a
 signed-off clock: where a net's load lies beyond its driving cell's characterised table, the lookup is clamped and the path
-can be underestimated (the count is charted). Treat it as the engine's output, tracked for change, not as the chip's speed.</p>
+can be underestimated (the count is charted). Treat it as the engine's output, tracked for change, not as the chip's speed.
+A vertical rule marks a commit whose QoR changed: grey <b>baseline</b> is an intended change made with a reviewed edit of the
+baseline file (its reason is in the tooltip and the table); red <b>unreviewed</b> is a change without one.</p>
 <div class="grid">{"".join(qor)}</div>
 <h2>Tool performance: instructions</h2>
 <p>Instructions executed by each stage, counted by callgrind on one thread (the library is characterised at the nominal corner only).
@@ -680,9 +726,9 @@ runner hardware differs from run to run.</p>
 <h2>Every commit</h2>
 <div class="scroll"><table><thead><tr><th class="l">commit</th><th class="l">date</th><th class="l">subject</th>
 {"".join(f"<th>sta path {html.escape(l)} (ps)</th>" for l in CORNERS.values())}<th>nets over table (nom.)</th><th>power nom. (mW)</th><th>transistors</th><th>cells</th>
-<th>depth</th><th>equivalence</th><th>instructions</th><th>wall (s)</th><th class="l">runner CPU</th></tr></thead>
+<th>depth</th><th>equivalence</th><th>instructions</th><th>wall (s)</th><th class="l">runner CPU</th><th class="l">QoR step</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>
-<p>Latest environment: {html.escape(env["rustc"])}, {html.escape(env["valgrind"])}, glibc {html.escape(env["glibc"])},
+<p>Latest environment: {html.escape(env["rustc"])}, {html.escape(env["valgrind"])}, {html.escape(env["glibc"])},
 {html.escape(env["image"])}. Data: <code>{DATA_FILE}</code> on this branch, one JSON line per commit.</p>
 </main><script>{PAGE_JS}</script></body></html>
 """

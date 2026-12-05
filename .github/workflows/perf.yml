@@ -62,6 +62,7 @@ jobs:
         run: python3 perf/perf.py plan | tee -a "$GITHUB_OUTPUT"
 
   measure:
+    name: measure ${{ matrix.group.id }}
     needs: plan
     runs-on: ubuntu-24.04
     permissions:

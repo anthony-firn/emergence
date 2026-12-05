@@ -14,7 +14,7 @@ they are treated differently because their noise is different.
 
 ## What is measured
 
-**Quality of results (QoR), deterministic.** 59 numbers:
+**Quality of results (QoR), deterministic.** 52 numbers:
 
 | group | metrics |
 |---|---|
@@ -22,12 +22,14 @@ they are treated differently because their noise is different.
 | checks | equivalence points, exhaustive or sampled, result; cycles the RTL and gates agree in a 120-cycle lockstep run, and a hash of the outputs |
 | per corner (1.08 V 425 K, 1.20 V 300 K, 1.32 V 250 K) | `chip::sta` critical path and its interpolation certificate, setup slack at 400 MHz, hold slack, stages on the critical path, endpoint; nets whose load lies beyond their driving cell's characterised table, and the largest net load; energy per cycle, switching, leakage and total power |
 
-The critical path is what `chip::sta` reports, not a signed-off clock. Draft
-PR #4 (independent OpenSTA check) found that `chip::sta` clamps table lookups
+The critical path is what `chip::sta` reports, not a signed-off clock. The
+independent OpenSTA check (PR #4) found that `chip::sta` clamps table lookups
 beyond the 12 fF edge of the load axis: 55 of mini8's nets are loaded past it
 (up to 186 fF), and the nominal path is near 2,396 ps rather than the
-2,044.7 ps recorded here. The over-table count is tracked for that reason,
-and the engine fix will move the baseline on purpose (below).
+2,044.7 ps recorded here. The over-table count is tracked for that reason. A
+fix (wider tables, or flagged lookups) will move the path to about
+2,322–2,396 ps and the count from 55 to 0 on purpose, through one reviewed
+baseline edit (below).
 
 **Tool performance.** Instructions executed by each stage, and wall time.
 
@@ -43,9 +45,16 @@ baseline for equality, every float to the last bit.
 * To change QoR on purpose, the PR updates `perf/mini8-qor.json` and writes a
   new `reason` in it. The failing run's artifact `gate-pr` holds
   `proposed-baseline.json` with the PR's numbers: copy it over the baseline,
-  replace the placeholder reason, push. The baseline diff is the reviewed
-  record of the change, and the job summary shows it again.
-* A changed baseline with an unchanged or empty reason fails.
+  replace the placeholder reason (`EDIT: ...`), push. The baseline diff is the
+  reviewed record of the change; the job summary puts the reason in the
+  verdict and shows the changed metrics, main against the PR.
+* A changed baseline with an unchanged, empty or placeholder reason fails.
+* On `main`, each record keeps the baseline's reason at its commit. A QoR
+  change that arrives with a new reason is drawn on every trend chart as a
+  grey "baseline" rule, with the reason in the tooltip, the commit table and
+  the publish summary. A change without one (possible only if the gate was
+  bypassed) is drawn red as "unreviewed"; one from before this tracking
+  existed is grey "earlier".
 * Each run also checks determinism directly: the timed runs (3 on a PR, 5 on
   `main`) must agree with each other, and the design-level numbers must agree
   with the run under valgrind.
@@ -54,8 +63,9 @@ The environment is pinned so that a QoR change means a code change: Rust
 1.100.1 and the `ubuntu-24.04` image (glibc 2.39). Every record stores the
 compiler, glibc, image and CPU, and the gate names any that differ from the
 baseline's when QoR differs. Checked: all 52 numbers were bit-identical on a
-developer machine (rustc 1.91.1) and on two runner types (Intel Xeon
-6975P-C and AMD EPYC 7763, rustc 1.100.1), three runs each.
+developer machine (rustc 1.91.1) and on five hosted-runner CPU types (Intel
+Xeon 6975P-C and Platinum 8370C, AMD EPYC 7763 and 9V45; rustc 1.100.1), in
+every timed run of every job so far.
 
 Libraries are always characterised fresh (`FLUID_CACHE` must be empty). This
 matters beyond speed: a library read back from the disk cache differs from a
@@ -65,38 +75,84 @@ that loaded cached libraries would not be reproducible to the bit.
 
 ## Tool performance is gated on instruction counts
 
-Wall time on GitHub's shared runners is too noisy to gate at 1 %: {WALL_NOISE}
-Instruction counts under valgrind do not depend on load or clock speed, so
-they are what the gate uses; wall time is recorded and plotted for scale only.
+Wall time on GitHub's hosted runners cannot be gated at 1 % against a
+stored history: a job cannot choose its CPU, and the same commit took 9.9 s
+on an AMD EPYC 9V45, 12.8 s on an Intel Xeon 6975P-C and 18.1 s on a Xeon
+Platinum 8370C. Within one job, base and PR alternate runs on the same
+machine, and there the A/A difference of medians was at most 0.24 % for the
+whole flow, but single runs of one stage spread by 2–36 %. Instruction counts
+under valgrind do not depend on the CPU, load or clock, so they are what the
+gate uses. Wall time is recorded, plotted and compared in the PR summary, and
+a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
 
-* **Counting.** Valgrind's callgrind, one rayon thread, nominal corner. The
-  flow's stages (`parse`, `synth`, `equiv`, `simulate`, `activity`, `sta`,
-  `power`) run in one process with the library loaded from a cache; each is a
-  `#[no_mangle] #[inline(never)]` function, and its inclusive count comes from
-  `callgrind_annotate`. Characterisation is about 85 % of all instructions
-  and runs on rayon's worker thread, outside the main thread's call tree, so
-  it is counted one cell per process (INV, NAND2, NOR2, XOR2, FA, DFF), as the
-  process total. All units run in parallel. 
-* **Why not hardware counters.** `perf stat -e instructions:u` works on some hosted runners
-(Intel Xeon 6975P-C) and reports "not supported" on others (AMD EPYC 7763),
-and a hosted job cannot choose its CPU. A gate that works on half the runs is
-not a gate.
+* **Counting.** Valgrind's callgrind, one rayon thread, nominal corner. Each
+  stage is a `#[no_mangle] #[inline(never)]` function, and callgrind is told
+  `--zero-before=<stage> --dump-after=<stage>` for each, so every dump holds
+  exactly that stage's instructions on all threads (rayon's worker included).
+  The flow's stages (`parse`, `synth`, `equiv`, `simulate`, `activity`, `sta`,
+  `power`) run in one process with the library loaded from a cache.
+  Characterisation, about 84 % of all instructions, runs one cell per process
+  (INV, NAND2, NOR2, XOR2, FA, DFF). The units run in parallel, the longest
+  (FA, 43.5 G instructions) first.
+* **Fixed inputs to the process.** Counts moved by 0.09 % in `equiv` between
+  a relative and an absolute path to the same design, likely through heap
+  layout. Every counted process gets a small fixed environment and paths of
+  the same length for every commit; a 3 KB extra environment variable then
+  changed nothing beyond the A/A noise below.
+* **Why not hardware counters.** `perf stat -e instructions:u` works on some
+  hosted runners (Intel Xeon 6975P-C) and reports "not supported" on others
+  (AMD EPYC 7763), and a hosted job cannot choose its CPU. A gate that works
+  on half the runs is not a gate.
 * **Why not iai-callgrind or criterion.** Criterion measures time, which is the
   noise problem. iai-callgrind needs its runner binary at a matching version
-  and a benchmark crate; the flow needs inclusive counts of a few functions,
-  which `callgrind_annotate` already gives.
-* **Cost.** Valgrind runs this floating-point, libm-heavy code about 50–80 times
-  slower than native; the full-adder characterisation alone is ~8 s native.
-  {CI_TIME}
+  and a benchmark crate; the flow needs counts of a few functions, which
+  callgrind's own triggers give.
+* **Cost.** Valgrind runs this floating-point, libm-heavy code about 50–80
+  times slower than native; the full-adder characterisation alone is ~8 s
+  native and ~6 minutes counted. On the 4-vCPU hosted runners a pull
+  request's `measure` job (two builds, base and PR counted side by side, three
+  timed runs each) took 6 min 45 s and `gate` 10 s; a push to `main` (one
+  commit, five timed runs) takes about 10 minutes. Public repositories run
+  hosted Linux jobs at no charge.
 * **What counts miss.** Instructions are not time: cache misses, branch
   mispredictions, memory-bound changes and parallel scaling do not show. The
   wall-time charts are there to catch those by eye.
 
 ## Threshold: from A/A runs
 
-{NOISE_TABLE}
+A/A calibration (`workflow_dispatch`, `aa_runs: 5`): the same commit
+measured twice in each of five jobs, which landed on Intel Xeon 6975P-C (4)
+and AMD EPYC 9V45 (1).
 
-{THRESHOLD}
+| stage | instructions | instructions: worst A/A on one runner | instructions: spread across runners | wall time: worst A/A of medians | wall time: worst max/min within a run |
+|---|---|---|---|---|---|
+| total | 73.56 G | 0.0000 % | 0.0000 % | 0.24 % | 2.09 % |
+| characterise | 61.5 G | 0.0000 % | 0.0000 % | 0.38 % | 1.77 % |
+| characterise.INV | 196.8 M | 0.0028 % | 0.0026 % | — | — |
+| characterise.NAND2 | 820.1 M | 0.0006 % | 0.0009 % | — | — |
+| characterise.NOR2 | 814.9 M | 0.0009 % | 0.0007 % | — | — |
+| characterise.XOR2 | 3.846 G | 0.0002 % | 0.0002 % | — | — |
+| characterise.FA | 43.51 G | 0.0000 % | 0.0000 % | — | — |
+| characterise.DFF | 12.31 G | 0.0000 % | 0.0000 % | — | — |
+| parse | 673.6 k | 0.0000 % | 0.0000 % | 5.25 % | 36.38 % |
+| synth | 264.5 M | 0.0043 % | 0.0037 % | 0.99 % | 8.77 % |
+| equiv | 10.7 G | 0.0000 % | 0.0000 % | 0.81 % | 8.51 % |
+| simulate | 81.31 M | 0.0001 % | 0.0000 % | 1.50 % | 14.23 % |
+| activity | 1.02 G | 0.0000 % | 0.0000 % | 0.98 % | 13.13 % |
+| sta | 2.702 M | 0.0118 % | 0.0000 % | 5.96 % | 13.86 % |
+| power | 633 k | 0.0011 % | 0.0011 % | 0.78 % | 21.11 % |
+
+QoR was identical in all 50 timed runs and all 10 counted runs. The
+remaining instruction noise (at most 0.012 %, in the 2.7 M-instruction `sta`
+stage) is too small to matter, and its source (likely Rust's randomly seeded
+hash maps) was not pinned down.
+
+**Threshold: +1 % per row.** That is about 85 times the worst A/A difference
+seen in any row, so a failure is a real change in the work done, not noise.
+The noise would allow a much tighter gate (around 0.1 %); 1 % is kept because
+smaller changes are rarely worth blocking a merge for, and the summary shows
+every row's change to three decimals anyway. `THRESHOLD_PCT` in
+`perf/perf.py` sets it.
 
 A PR fails when any row (total, each cell's characterisation, each flow stage)
 grows by more than the threshold against its base, measured on the same
@@ -111,9 +167,9 @@ same commit twice on each of several runners and publishes nothing.
 The `publish` job is the only one with write access (`contents: write`, that
 job only). It runs no build and no measured code: it downloads the records,
 appends them to `mini8.jsonl` on `perf-data`, renders `index.html` (static
-HTML, inline SVG, no external assets) and pushes, serialised by a concurrency
-group and retried from the new tip if the push races. Pull requests only
-read. `pull_request_target` is not used, actions are pinned by commit, and no
+HTML, inline SVG, no external assets) and pushes. It has no concurrency
+group, which would drop queued runs; a push that loses a race starts again
+from the new tip, and appending is idempotent. Pull requests only read. `pull_request_target` is not used, actions are pinned by commit, and no
 checkout keeps its token.
 
 The page is attached to every publish run as the `trend-page` artifact, and
@@ -125,4 +181,10 @@ summaries carry a Markdown table of recent commits.
 `workflow_dispatch` with `backfill: N` measures the last N first-parent
 commits of `main` too, one runner each, with the current harness copied into
 each old checkout (the harness is the instrument; the commit's own copy is
-used if the current one does not compile there). {BACKFILL}
+used if the current one does not compile there). The first push to `main`,
+while `perf-data` does not exist, does this by itself for 20 commits, so the
+trend starts with history. `main` has 12 first-parent commits before this
+change, and the current harness compiles at all of them, so the whole
+history will be measured. The publish path was tested from this branch into
+a throwaway `perf-data-test-*` branch (three commits, then an append), since
+deleted.

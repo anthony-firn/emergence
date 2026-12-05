@@ -1,8 +1,15 @@
 {
  "clock_mhz": 400,
  "design": "fluid/projects/mini-cpu/mini8.v",
- "env": {},
- "measured_at": null,
+ "env": {
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "cpus": 4,
+  "glibc": "glibc 2.39",
+  "image": "ubuntu24 20261129.29.1",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "valgrind": "valgrind-3.22.0"
+ },
+ "measured_in": "https://github.com/anthony-firn/emergence/actions/runs/47573709254",
  "qor": {
   "cells.DFF": 53,
   "cells.FA": 7,

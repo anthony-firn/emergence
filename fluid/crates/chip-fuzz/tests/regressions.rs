@@ -61,6 +61,24 @@ fn localparams_keep_their_width() {
     assert_eq!(outputs(ranged, &[0])["o0"], 0x1e);
 }
 
+/// Found in review next to the fix above (the generator emits only literal
+/// localparams): a parameter value was computed without bounds and masked at
+/// the end, so `(4'd8 + 4'd8) >> 1` kept the carry and gave 8. The
+/// expression is 4 bits wide, so the sum wraps to 0 before the shift; Icarus
+/// and Yosys give 0. With a range the expression is evaluated at least that
+/// wide (both tools: 16).
+#[test]
+fn parameter_expressions_wrap_at_their_width() {
+    let src = "module fz(input i0, output [3:0] o0, output [7:0] o1);
+                 localparam P = (4'd8 + 4'd8) >> 1;
+                 localparam [7:0] Q = 4'hf + 4'h1;
+                 assign o0 = P;
+                 assign o1 = Q;
+               endmodule";
+    let o = outputs(src, &[0]);
+    assert_eq!((o["o0"], o["o1"]), (0, 16));
+}
+
 /// `chip-fuzz designs --oracle both`, seed 2 case 24 and (with `--wide`)
 /// seed 3 case 190: `case` compared the selector with each label at the
 /// wider of the two, where Verilog sizes the selector and all labels to the

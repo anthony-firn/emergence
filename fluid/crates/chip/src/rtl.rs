@@ -444,13 +444,15 @@ impl P {
     }
 }
 
-/// Does a constant expression contain only sized literals?
+/// Does a constant expression contain only sized literals? A shift amount
+/// does not count: it does not set the width.
 fn sized(e: &Expr) -> bool {
     match e {
         Expr::Const(_, w) => w.is_some(),
         Expr::Ident(_) => false,
         Expr::Slice(x, ..) | Expr::Repeat(_, x) | Expr::Unary(_, x) => sized(x),
         Expr::Concat(p) => p.iter().all(sized),
+        Expr::Binary("<<" | ">>", a, _) => sized(a),
         Expr::Binary(_, a, b) => sized(a) && sized(b),
         Expr::Cond(c, a, b) => sized(c) && sized(a) && sized(b),
     }
@@ -512,6 +514,15 @@ pub fn parse(src: &str) -> Result<Module, String> {
                 // As wide as its range, else as its value (IEEE 1364-2005
                 // 12.2); a value with an unsized literal stays unsized.
                 let w = if ranged { Some(rw) } else if sized(&e) { Some(crate::synth::width(&m, &e)?) } else { None };
+                // With sized operands the value is computed at the
+                // expression's width (5.4), at least the range's, so a carry
+                // out of it is lost before a shift: `(4'd8 + 4'd8) >> 1` is 0.
+                let v = if sized(&e) {
+                    let ew = crate::synth::width(&m, &e)?.max(if ranged { rw } else { 0 });
+                    crate::equiv::Interp::new(&m, BTreeMap::new()).eval(&e, ew)?
+                } else {
+                    v
+                };
                 let v = match w {
                     Some(w) if w < 128 => v & ((1u128 << w) - 1),
                     _ => v,

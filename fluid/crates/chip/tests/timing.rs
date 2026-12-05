@@ -145,3 +145,23 @@ fn worst_slew_matches_opensta_inside_the_tables() {
     assert!((worst - 984.4e-12).abs() < 0.1e-12, "worst-slew period {:.2} ps vs OpenSTA 984.4 ps", worst * 1e12);
     assert!(worst >= latest);
 }
+
+/// A lookup beyond the tables is counted, and the flow refuses the design;
+/// mini8 stays inside them.
+#[test]
+fn lookups_outside_the_tables_are_counted_and_refused() {
+    let lib = library::at(Corner::NOMINAL).unwrap();
+    let c = Constraints { period: 2.5e-9, input_delay: 100e-12, wire_cap: 1e-15, ..Default::default() };
+    // One inverter drives 80 flip-flops: about 430 fF, beyond the 250 fF axis.
+    let fan = synthesize(&parse("module fan(input clk, input a, output reg [79:0] y);\n  always @(posedge clk) y <= {80{~a}};\nendmodule").unwrap()).unwrap();
+    let t = analyse(&fan, &lib, &c);
+    println!("fan-out of 80: {}", t.outside_report().unwrap_or_default());
+    assert_eq!(t.outside[0].load_nets.len(), 1);
+    assert!(t.outside[0].load > 0 && t.outside[0].max_load > 250e-15);
+    let err = chip::corners::exact(&fan, &c, &vec![0.0; fan.comb.n_nets], Corner::NOMINAL).unwrap_err();
+    assert!(err.contains("outside the characterised cell tables"), "{err}");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../projects/mini-cpu/mini8.v");
+    let mini8 = synthesize(&parse(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
+    let t = analyse(&mini8, &lib, &c);
+    assert_eq!(t.lookups_outside(), 0, "{}", t.outside_report().unwrap_or_default());
+}

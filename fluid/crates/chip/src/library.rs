@@ -11,11 +11,32 @@ use semiconductor::seq::{self, FlopTiming};
 use semiconductor::timing::{build_library, Library};
 
 /// Characterisation grid (input slew 10–90 %, load), and the held-out
-/// points that certify interpolation (`analysis/gates.md`).
-pub const SLEWS: [f64; 4] = [15e-12, 40e-12, 120e-12, 350e-12];
-pub const LOADS: [f64; 3] = [1e-15, 4e-15, 12e-15];
-pub const HELD: [(f64, f64); 4] = [(55e-12, 2e-15), (55e-12, 8e-15), (180e-12, 2e-15), (180e-12, 8e-15)];
+/// points that certify interpolation (`analysis/gates.md`). The grid reaches
+/// 250 fF and 2 ns, so that high-fan-out nets stay inside it at every
+/// corner: mini8's inverted reset drives 52 pins (186 fF), and its edge
+/// slows past 1 ns at 1.08 V and 425 K. `chip::sta` counts every lookup
+/// that leaves the grid. The held-out points sit in the first 1–12 fF,
+/// 15–350 ps box and across the extension, where interpolation is coarsest.
+pub const SLEWS: [f64; 6] = [15e-12, 40e-12, 120e-12, 350e-12, 1000e-12, 2000e-12];
+pub const LOADS: [f64; 6] = [1e-15, 4e-15, 12e-15, 40e-15, 120e-15, 250e-15];
+pub const HELD: [(f64, f64); 12] = [
+    (55e-12, 2e-15),
+    (55e-12, 8e-15),
+    (180e-12, 2e-15),
+    (180e-12, 8e-15),
+    (180e-12, 25e-15),
+    (180e-12, 80e-15),
+    (600e-12, 2e-15),
+    (600e-12, 8e-15),
+    (600e-12, 25e-15),
+    (600e-12, 180e-15),
+    (1400e-12, 8e-15),
+    (1400e-12, 80e-15),
+];
+/// The flip-flop's clock-to-Q grid (clock slew; loads as above) and its
+/// held-out points.
 pub const CLOCK_SLEWS: [f64; 3] = [20e-12, 80e-12, 200e-12];
+pub const CLOCK_HELD: [(f64, f64); 3] = [(50e-12, 25e-15), (140e-12, 8e-15), (140e-12, 80e-15)];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Corner {
@@ -44,7 +65,7 @@ fn memo() -> &'static Memo {
 
 /// Bump when characterisation code changes in a way the constants below do
 /// not capture, so stale cached libraries are never used.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// Everything a characterised library depends on, hashed (FNV-1a: stable
 /// across Rust versions, unlike the standard hasher).
@@ -53,7 +74,7 @@ fn fingerprint() -> u64 {
     let (n, p) = (Ekv::n(), Ekv::p());
     let m = DeviceModel::new(&n, &p);
     let text = format!(
-        "{CACHE_VERSION} {n:?} {p:?} {N_TEMPERATURE:?} {P_TEMPERATURE:?} {TEMPERATURE_RANGE:?} {} {} {} {} {SLEWS:?} {LOADS:?} {HELD:?} {CLOCK_SLEWS:?}",
+        "{CACHE_VERSION} {n:?} {p:?} {N_TEMPERATURE:?} {P_TEMPERATURE:?} {TEMPERATURE_RANGE:?} {} {} {} {} {SLEWS:?} {LOADS:?} {HELD:?} {CLOCK_SLEWS:?} {CLOCK_HELD:?}",
         m.p_scale, m.c_g, m.c_d, m.c_s
     );
     text.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
@@ -113,7 +134,8 @@ pub fn at(corner: Corner) -> Result<Arc<CellLib>, String> {
     let mut model = DeviceModel::new(&n, &p);
     model.vdd = corner.vdd;
     let comb = build_library(&model, &SLEWS, &LOADS, &HELD);
-    let dff = seq::characterise(&model, &CLOCK_SLEWS, &LOADS);
+    let mut dff = seq::characterise(&model, &CLOCK_SLEWS, &LOADS);
+    seq::set_certificates(&model, &mut dff, &CLOCK_HELD);
     let lib = CellLib { corner, comb, dff };
     store(&lib);
     let lib = Arc::new(lib);

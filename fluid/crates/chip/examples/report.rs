@@ -15,6 +15,14 @@ fn main() {
     let c = sta::Constraints { period: 1e-6 / mhz, input_delay: 100e-12, wire_cap: 1e-15, ..Default::default() };
     let t = sta::analyse(&n, &lib, &c);
     println!("fmax {:.0} MHz (period {:.1} ± {:.1} ps), hold slack {:.1} ps, endpoint {}", 1e-6 / t.min_period, t.min_period * 1e12, t.min_period_error * 1e12, t.hold_slack * 1e12, t.endpoint);
+    let w = sta::analyse(&n, &lib, &sta::Constraints { worst_slew: true, ..c });
+    println!("with the worst slew (as OpenSTA): fmax {:.0} MHz (period {:.1} ps), endpoint {}", 1e-6 / w.min_period, w.min_period * 1e12, w.endpoint);
+    for (arcs, o) in ["cell arcs", "clock-to-Q"].iter().zip(&t.outside) {
+        println!("lookups outside the tables, {arcs}: {}", o.describe());
+    }
+    if t.lookups_outside() > 0 {
+        println!("WARNING: {} lookups clamp at a table edge, so the timing above is not bounded", t.lookups_outside());
+    }
     for s in &t.critical {
         println!("   {:>10} {:>4} {:7.1} ps", s.cell, s.edge, s.arrival * 1e12);
     }

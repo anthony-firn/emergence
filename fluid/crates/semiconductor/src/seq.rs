@@ -19,6 +19,10 @@
 //!   the flop still captures the old value with at most 10 % push-out
 //!   (negative when the data may change before the edge);
 //! - pin capacitances, energy per clock cycle with data steady, and leakage.
+//!
+//! `set_certificates` certifies the clock-to-Q tables the way the
+//! combinational cells are certified: against held-out transient runs off
+//! the grid.
 
 use crate::gates::{dc_solve, net_from_template, supply_current, transient, wave_crossing, DeviceModel, Mos, Net, Template};
 use crate::timing::TimingTable;
@@ -211,6 +215,24 @@ fn nominal(model: &DeviceModel, value: bool, clk_slew: f64, data_slew: f64, load
     (d, s, e)
 }
 
+/// Held-out certificates of the clock-to-Q tables: the largest relative
+/// delay error and absolute slew error of interpolation against transient
+/// runs at `(clock slew, load)` points off the grid.
+pub fn set_certificates(model: &DeviceModel, ff: &mut FlopTiming, held: &[(f64, f64)]) {
+    use rayon::prelude::*;
+    for value in [true, false] {
+        let pts: Vec<(f64, f64, f64, f64)> = held
+            .par_iter()
+            .map(|&(cs, cl)| {
+                let (d, s, _) = nominal(model, value, cs, DATA_SLEW, cl);
+                (cs, cl, d, s)
+            })
+            .collect();
+        let tab = if value { &mut ff.clk_q_rise } else { &mut ff.clk_q_fall };
+        (tab.cert_error, tab.cert_slew) = tab.certify(&pts);
+    }
+}
+
 /// Setup time for capturing `value`: bisection on the data-to-clock
 /// separation for 10 % clock-to-Q push-out.
 pub fn setup_time(model: &DeviceModel, value: bool, clk_slew: f64, data_slew: f64, load: f64) -> f64 {
@@ -268,13 +290,16 @@ pub fn hold_time(model: &DeviceModel, value: bool, clk_slew: f64, data_slew: f64
     hi
 }
 
+/// Data slew of the clock-to-Q runs and of setup and hold (s).
+const DATA_SLEW: f64 = 50e-12;
+
 /// Characterise the flip-flop over clock slews and loads. Setup and hold
 /// are taken at the middle clock slew, data slew 50 ps, load 4 fF.
 pub fn characterise(model: &DeviceModel, slews: &[f64], loads: &[f64]) -> FlopTiming {
     use node::*;
     let tmpl = dff_template();
     let net = net_from_template(model, &tmpl);
-    let data_slew = 50e-12;
+    let data_slew = DATA_SLEW;
     let table = |value: bool| -> (TimingTable, TimingTable) {
         let mut d = vec![vec![0.0; loads.len()]; slews.len()];
         let mut s = d.clone();

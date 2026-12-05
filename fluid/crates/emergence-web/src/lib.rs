@@ -660,6 +660,13 @@ mod tests {
         small_pool(|| {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/cad/data/chip-corners.json");
             let corners: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            // The browser's libraries are characterised on the flow's grid
+            // (else rerun export_chip_corners).
+            for l in corners["corners"].as_array().unwrap() {
+                let axes = |t: &Value| (serde_json::from_value::<Vec<f64>>(t["slew"].clone()).unwrap(), serde_json::from_value::<Vec<f64>>(t["load"].clone()).unwrap());
+                assert_eq!(axes(&l["comb"]["cells"][0]["outs"][0][0]["rise"]), (chip::library::SLEWS.to_vec(), chip::library::LOADS.to_vec()), "chip-corners.json is not on chip::library's grid");
+                assert_eq!(axes(&l["dff"]["clk_q_rise"]), (chip::library::CLOCK_SLEWS.to_vec(), chip::library::LOADS.to_vec()), "chip-corners.json is not on chip::library's grid");
+            }
             let verilog = include_str!("../../../projects/mini-cpu/mini8.v");
             let r = chip_config(&json!({"libs":corners["corners"],"verilog":verilog,"frequency":100e6,"temperature":337.5,"samples":2000})).unwrap();
             assert!(r["equivalence"]["mismatch"].is_null());

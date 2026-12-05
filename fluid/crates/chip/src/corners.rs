@@ -8,7 +8,13 @@
 //! results interpolated quadratically in each direction, leakage in its
 //! logarithm (it is exponential in temperature). The indicator of the
 //! interpolation error is the difference between the quadratic and the
-//! linear interpolant; held-out corners check it in `tests/corners.rs`.
+//! linear interpolant; held-out corners check it in `examples/corners.rs`.
+//!
+//! A design is refused if any timing lookup at any corner leaves the
+//! characterised cell tables. There the tables clamp, and the period and its
+//! certificate stop being bounds (`analysis/external-checks.md` §3), so a
+//! number with error bars would be wrong without saying so. The supply and
+//! temperature ranges refuse the same way.
 
 use crate::library::{self, Corner};
 use crate::power;
@@ -41,10 +47,20 @@ impl Metrics {
     }
 }
 
-/// Exact analysis at one characterised corner.
+/// Exact analysis at one characterised corner; an error if a timing lookup
+/// leaves the cell tables.
 pub fn exact(n: &Netlist, c: &Constraints, toggles: &[f64], corner: Corner) -> Result<(Metrics, Timing), String> {
     let lib = library::at(corner)?;
     let t = sta::analyse(n, &lib, c);
+    if let Some(what) = t.outside_report() {
+        return Err(format!(
+            "{}: {} timing lookups at {:.2} V, {:.1} K fall outside the characterised cell tables, where they would clamp and the timing would not be bounded. {what}. Lower the fan-out or wire load, or widen chip::library's grid",
+            n.name,
+            t.lookups_outside(),
+            corner.vdd,
+            corner.temp
+        ));
+    }
     let p = power::analyse(n, &lib, c, toggles);
     Ok((Metrics::of(&t, &p), t))
 }

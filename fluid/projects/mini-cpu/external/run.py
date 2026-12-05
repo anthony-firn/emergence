@@ -24,7 +24,7 @@ R = os.path.join(HERE, "results")
 GATE = os.path.join(B, "mini8_emergence.v")
 CELLS = os.path.join(B, "emergence_cells.v")
 ELIB = os.path.join(B, "emergence_1v20_300k.lib")
-WLIB = os.path.join(B, "emergence_1v20_300k_wide.lib")
+NLIB = os.path.join(B, "emergence_1v20_300k_narrow.lib")
 ADD8 = os.path.join(HERE, "add8.v")
 # Port values after each edge: reset, then Fibonacci mod 256 every 9 cycles.
 FIB = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 121]
@@ -57,11 +57,12 @@ def write_csv(name, rows):
 
 
 def export():
-    """mini8 on the flow's own library and on the wide re-characterisation
-    (about 20 s on 4 cores), and the add8 control design."""
-    for design, extra in [(RTL, []), (RTL, ["wide"]), (ADD8, [])]:
+    """mini8 on the flow's own library (characterised once per machine, then
+    cached) and on the flow's earlier 1-12 fF grid, and the add8 control
+    design."""
+    for design, extra in [(RTL, []), (RTL, ["narrow"]), (ADD8, [])]:
         run(["cargo", "run", "-q", "--release", "-p", "chip", "--example", "export_eda", "--", design, B, *extra], cwd=FLUID)
-    for f in ["mini8_emergence_sta.txt", "mini8_emergence_sta_wide.txt", "add8_emergence_sta.txt"]:
+    for f in ["mini8_emergence_sta.txt", "mini8_emergence_sta_narrow.txt", "add8_emergence_sta.txt"]:
         shutil.copy(os.path.join(B, f), os.path.join(R, f))
 
 
@@ -242,9 +243,9 @@ def sta():
     for design, net, lib, own in [
         ("add8", os.path.join(B, "add8_emergence.v"), ELIB, "add8_emergence_sta.txt"),
         ("mini8", GATE, ELIB, "mini8_emergence_sta.txt"),
-        ("mini8", GATE, WLIB, "mini8_emergence_sta_wide.txt"),
+        ("mini8", GATE, NLIB, "mini8_emergence_sta_narrow.txt"),
         ("mini8", yemg, ELIB, None),
-        ("mini8", yemg, WLIB, None),
+        ("mini8", yemg, NLIB, None),
         ("mini8", os.path.join(B, "mini8_yosys_abc_ihp_sg13g2.v"), ilib, None),
     ]:
         netname = os.path.basename(net)[len(design) + 1:-2]
@@ -252,10 +253,12 @@ def sta():
         if own:
             st = open(os.path.join(R, own)).read()
             hold = float(re.search(r"hold_slack_ps (-?[\d.]+)", st).group(1))
+            # Nets whose lookups left the tables, as chip::sta counts them.
+            over = re.search(r"nets_outside_load (\d+) nets_outside_slew (\d+)", st).groups()
             for engine, key in [("chip::sta", "min_period_ps"), ("chip::sta worst slew", "min_period_worst_slew_ps")]:
                 m = re.search(key + r" ([\d.]+)(?: \(endpoint (.*)\))?", st)
                 ep = m.group(2) or re.search(r"^endpoint (.*)", st, re.M).group(1)
-                rows.append([design, netname, libname, engine, float(m.group(1)), hold, ep, "", ""])
+                rows.append([design, netname, libname, engine, float(m.group(1)), hold, ep, *map(int, over)])
         env = dict(os.environ, LIB=lib, NETLIST=net, TOP=design)
         out = run([tool, "-no_init", "-exit", os.path.join(HERE, "sta.tcl")], env=env)
         tag = f"{design}_{netname}_{libname}"

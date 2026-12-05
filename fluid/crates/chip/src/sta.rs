@@ -15,10 +15,16 @@
 //! whereas the default can miss an earlier arrival whose slower edge arrives
 //! later at the next stage (`analysis/external-checks.md` §3).
 //!
-//! The certificate on the critical path adds, stage by stage, the table's
-//! held-out interpolation error times its delay (`semiconductor::timing`).
+//! The certificate on the critical path adds, stage by stage from the
+//! flip-flop's clock-to-Q, the table's held-out interpolation error times
+//! its delay (`semiconductor::timing`).
 //! It covers interpolation of the characterisation, not the lumped
 //! capacitance model or wires, which are assumptions.
+//!
+//! Outside the characterised box (input slew × load) a table clamps to its
+//! edge, and neither the delay nor the certificate holds there. Every such
+//! lookup is counted in `Timing::outside`, per kind of arc and per axis;
+//! `chip::corners` refuses a design that has any.
 
 use semiconductor::gates::CellKind;
 use semiconductor::timing::TimingTable;
@@ -74,6 +80,78 @@ pub struct Stage {
     pub arrival: f64,
 }
 
+/// Table lookups of one kind of arc that fell outside the table's
+/// characterised box, where it clamps to the edge. Beyond the largest load
+/// or slew that makes setup optimistic, below the smallest it makes hold
+/// optimistic. Lookups for a net nothing reads are left out: they reach no
+/// check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outside {
+    /// Lookups whose load is off the load axis, and the nets they drive.
+    pub load: usize,
+    pub load_nets: Vec<usize>,
+    /// Lookups whose input slew is off the slew axis, and the nets that
+    /// carry the slew (none for the clock).
+    pub slew: usize,
+    pub slew_nets: Vec<usize>,
+    /// Largest load (F) and input slew (s) looked up, inside or out.
+    pub max_load: f64,
+    pub max_slew: f64,
+    /// The tables' load and slew axes (first and last point).
+    pub load_axis: [f64; 2],
+    pub slew_axis: [f64; 2],
+}
+
+impl Outside {
+    fn note(&mut self, tab: &TimingTable, slew: f64, load: f64, from: Option<usize>, to: usize) {
+        let (s, l) = (&tab.slew, &tab.load);
+        self.load_axis = [l[0], l[l.len() - 1]];
+        self.slew_axis = [s[0], s[s.len() - 1]];
+        self.max_load = self.max_load.max(load);
+        self.max_slew = self.max_slew.max(slew);
+        let off = |x: f64, a: [f64; 2]| x < a[0] * (1.0 - 1e-9) || x > a[1] * (1.0 + 1e-9);
+        if off(load, self.load_axis) {
+            self.load += 1;
+            self.load_nets.push(to);
+        }
+        if off(slew, self.slew_axis) {
+            self.slew += 1;
+            self.slew_nets.extend(from);
+        }
+    }
+
+    fn finish(&mut self) {
+        for v in [&mut self.load_nets, &mut self.slew_nets] {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+
+    /// Lookups outside the table on either axis (one off on both counts twice).
+    pub fn count(&self) -> usize {
+        self.load + self.slew
+    }
+
+    /// One line, e.g. `load 216 lookups from 35 nets (largest 186 fF,
+    /// table 1–12 fF); slew 0 (largest 125.5 ps, table 15–350 ps)`.
+    pub fn describe(&self) -> String {
+        let num = |x: f64| format!("{x:.1}").trim_end_matches(".0").to_string();
+        let axis = |n: usize, nets: usize, max: f64, a: [f64; 2], unit: &str, scale: f64| {
+            let range = format!("largest {} {unit}, table {}–{} {unit}", num(max * scale), num(a[0] * scale), num(a[1] * scale));
+            match (n, nets) {
+                (0, _) => format!("0 ({range})"),
+                (_, 0) => format!("{n} lookups ({range})"),
+                _ => format!("{n} lookups from {nets} nets ({range})"),
+            }
+        };
+        format!(
+            "load {}; slew {}",
+            axis(self.load, self.load_nets.len(), self.max_load, self.load_axis, "fF", 1e15),
+            axis(self.slew, self.slew_nets.len(), self.max_slew, self.slew_axis, "ps", 1e12)
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Timing {
     /// Shortest clock period every setup and output check allows (s).
@@ -89,6 +167,21 @@ pub struct Timing {
     pub endpoint: String,
     /// Load on every net (F).
     pub loads: Vec<f64>,
+    /// Lookups outside the characterised tables: [cell arcs, flip-flop
+    /// clock-to-Q].
+    pub outside: [Outside; 2],
+}
+
+impl Timing {
+    /// Lookups outside the tables, over every arc and both axes.
+    pub fn lookups_outside(&self) -> usize {
+        self.outside.iter().map(Outside::count).sum()
+    }
+
+    /// `None` if every lookup was inside the tables; otherwise what left them.
+    pub fn outside_report(&self) -> Option<String> {
+        (self.lookups_outside() > 0).then(|| format!("cell arcs: {}. Clock-to-Q: {}", self.outside[0].describe(), self.outside[1].describe()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +240,20 @@ pub fn loads(n: &Netlist, lib: &CellLib, c: &Constraints) -> Vec<f64> {
 
 pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
     let load = loads(n, lib, c);
+    // Nets something reads: a cell, a flip-flop or an output.
+    let mut read = vec![false; n.comb.n_nets];
+    for inst in &n.comb.insts {
+        for &i in &inst.ins {
+            read[i] = true;
+        }
+    }
+    for f in &n.flops {
+        read[f.d] = true;
+    }
+    for &b in n.outputs.iter().flat_map(|(_, b)| b) {
+        read[b] = true;
+    }
+    let (mut cells, mut clk_q) = (Outside::default(), Outside::default());
     let mut arr = vec![NONE; n.comb.n_nets];
     let launch = |a: &mut Arr, t: [f64; 2], s: [f64; 2]| {
         a.late = t;
@@ -161,9 +268,15 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
     }
     let ff = &lib.dff;
     for f in &n.flops {
+        if read[f.q] {
+            for tab in [&ff.clk_q_rise, &ff.clk_q_fall] {
+                clk_q.note(tab, c.clock_slew, load[f.q], None, f.q);
+            }
+        }
         let (dr, sr) = ff.clk_q_rise.interp(c.clock_slew, load[f.q]);
         let (df, sf) = ff.clk_q_fall.interp(c.clock_slew, load[f.q]);
         launch(&mut arr[f.q], [dr, df], [sr, sf]);
+        arr[f.q].cert = [ff.clk_q_rise.cert_error * dr, ff.clk_q_fall.cert_error * df];
     }
     // Tie nets never switch: they stay at NONE.
     for (ii, inst) in n.comb.insts.iter().enumerate() {
@@ -177,6 +290,9 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
                     for &ie in sources(inst.kind, o, edge) {
                         let src = &arr[inp];
                         if src.late[ie].is_finite() {
+                            if read[out] {
+                                cells.note(tab, src.slew_late[ie], load[out], Some(inp), out);
+                            }
                             let (d, s) = tab.interp(src.slew_late[ie], load[out]);
                             let t = src.late[ie] + d;
                             if c.worst_slew {
@@ -192,6 +308,9 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
                             }
                         }
                         if src.early[ie].is_finite() {
+                            if read[out] {
+                                cells.note(tab, src.slew_early[ie], load[out], Some(inp), out);
+                            }
                             let (d, s) = tab.interp(src.slew_early[ie], load[out]);
                             let t = src.early[ie] + d;
                             if t < a.early[edge] {
@@ -259,6 +378,8 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
         critical.reverse();
     }
     let min_period = if need.is_finite() { need } else { 0.0 };
+    cells.finish();
+    clk_q.finish();
     Timing {
         min_period,
         min_period_error: need_cert,
@@ -267,5 +388,6 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
         critical,
         endpoint,
         loads: load,
+        outside: [cells, clk_q],
     }
 }

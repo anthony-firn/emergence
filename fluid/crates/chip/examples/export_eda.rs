@@ -1,17 +1,18 @@
 //! Hand a design and its cells to open-source EDA tools (Yosys, Icarus
 //! Verilog, OpenSTA), so the flow can be checked by tools it does not share
-//! code with: `cargo run -p chip --release --example export_eda -- design.v outdir [wide]`.
+//! code with: `cargo run -p chip --release --example export_eda -- design.v outdir [narrow]`.
 //!
-//! `wide` characterises the cells again on a grid that reaches 250 fF and
-//! 1 ns, so that no lookup leaves the table (`_wide` file names); without it
-//! the library is the flow's own (`chip::library`). Writes, at the nominal
-//! corner (1.2 V, 300 K):
+//! The library is the flow's own (`chip::library`). `narrow` characterises
+//! the cells instead on the flow's earlier grid, which stopped at 12 fF and
+//! 350 ps, to show what clamping there did (`_narrow` file names). Writes, at
+//! the nominal corner (1.2 V, 300 K):
 //! * `<top>_emergence.v`: the synthesized gate netlist, structural, on `EMG_*` cells;
 //! * `emergence_cells.v`: behavioural models of those cells;
 //! * `emergence_1v20_300k.lib`: the characterised NLDM tables as Liberty
 //!   (area is the transistor count, not µm²);
 //! * `<top>_emergence_sta.txt`: Emergence's own cell counts and timing, with
-//!   the constraints `external/sta.tcl` gives OpenSTA.
+//!   the constraints `external/sta.tcl` gives OpenSTA, and the lookups that
+//!   left the tables.
 use std::fmt::Write as _;
 
 use chip::library::{self, Corner, CLOCK_SLEWS, HELD};
@@ -23,9 +24,9 @@ use semiconductor::timing::TimingTable;
 const PERIOD: f64 = 2.5e-9;
 const WIRE: f64 = 1e-15;
 const INPUT_DELAY: f64 = 100e-12;
-const WIDE_SLEWS: [f64; 5] = [15e-12, 40e-12, 120e-12, 350e-12, 1000e-12];
-const WIDE_LOADS: [f64; 6] = [1e-15, 4e-15, 12e-15, 40e-15, 120e-15, 250e-15];
-const WIDE_HELD: [(f64, f64); 4] = [(180e-12, 25e-15), (180e-12, 80e-15), (600e-12, 25e-15), (600e-12, 180e-15)];
+/// The flow's grid before it was widened, and its held-out points.
+const NARROW_SLEWS: [f64; 4] = [15e-12, 40e-12, 120e-12, 350e-12];
+const NARROW_LOADS: [f64; 3] = [1e-15, 4e-15, 12e-15];
 
 fn pins(k: CellKind) -> (&'static [&'static str], &'static [&'static str]) {
     match k {
@@ -158,23 +159,21 @@ fn liberty(lib: &library::CellLib) -> String {
     s
 }
 
-/// The library re-characterised on the wide grid, with held-out points in
-/// the old box and in the new region.
-fn wide_library() -> library::CellLib {
+/// The library characterised on the earlier, narrow grid.
+fn narrow_library() -> library::CellLib {
     use semiconductor::gates::{DeviceModel, Ekv};
     let corner = Corner::NOMINAL;
     let (n, p) = (Ekv::n().at(corner.temp, corner.vdd).unwrap(), Ekv::p().at(corner.temp, corner.vdd).unwrap());
     let mut model = DeviceModel::new(&n, &p);
     model.vdd = corner.vdd;
-    let held: Vec<(f64, f64)> = HELD.iter().chain(&WIDE_HELD).copied().collect();
-    let comb = semiconductor::timing::build_library(&model, &WIDE_SLEWS, &WIDE_LOADS, &held);
-    let dff = semiconductor::seq::characterise(&model, &CLOCK_SLEWS, &WIDE_LOADS);
+    let comb = semiconductor::timing::build_library(&model, &NARROW_SLEWS, &NARROW_LOADS, &HELD[..4]);
+    let dff = semiconductor::seq::characterise(&model, &CLOCK_SLEWS, &NARROW_LOADS);
     library::CellLib { corner, comb, dff }
 }
 
 fn main() {
-    let wide = std::env::args().nth(3).as_deref() == Some("wide");
-    let tag = if wide { "_wide" } else { "" };
+    let narrow = std::env::args().nth(3).as_deref() == Some("narrow");
+    let tag = if narrow { "_narrow" } else { "" };
     let path = std::env::args().nth(1).expect("Verilog file");
     let dir = std::path::PathBuf::from(std::env::args().nth(2).expect("output directory"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -236,22 +235,22 @@ fn main() {
     std::fs::write(dir.join(format!("{top}_emergence.v")), v).unwrap();
     std::fs::write(dir.join("emergence_cells.v"), cells_verilog()).unwrap();
 
-    let lib = if wide { std::sync::Arc::new(wide_library()) } else { library::at(Corner::NOMINAL).unwrap() };
+    let lib = if narrow { std::sync::Arc::new(narrow_library()) } else { library::at(Corner::NOMINAL).unwrap() };
     std::fs::write(dir.join(format!("emergence_1v20_300k{tag}.lib")), liberty(&lib)).unwrap();
 
     // Emergence's own timing, with the constraints of external/sta.tcl.
     let c = sta::Constraints { period: PERIOD, input_delay: INPUT_DELAY, wire_cap: WIRE, ..Default::default() };
     let t = sta::analyse(&n, &lib, &c);
     let tw = sta::analyse(&n, &lib, &sta::Constraints { worst_slew: true, ..c });
-    let axis = &lib.comb.cell(CellKind::Inv).outs[0][0].rise.load;
-    let (lo, hi) = (axis[0], axis[axis.len() - 1]);
     let cert = lib.comb.cells.iter().flat_map(|c| c.outs.iter().flatten()).map(|p| p.rise.cert_error.max(p.fall.cert_error)).fold(0.0, f64::max);
-    let driven: Vec<f64> = n.comb.insts.iter().flat_map(|i| i.outs.iter().map(|&o| t.loads[o])).chain(n.flops.iter().map(|f| t.loads[f.q])).collect();
     let mut r = format!("design {top}\ncells {:?}\ntransistors {}\n", n.cells(), n.transistors());
     let _ = writeln!(r, "constraints period_ps {:.1} clock_slew_ps {:.1} input_slew_ps {:.1} input_delay_ps {:.1} output_delay_ps {:.1} output_load_ff {:.1} wire_ff_per_fanout {:.1}", c.period * 1e12, c.clock_slew * 1e12, c.input_slew * 1e12, c.input_delay * 1e12, c.output_delay * 1e12, c.output_load * 1e15, c.wire_cap * 1e15);
     let _ = writeln!(r, "min_period_worst_slew_ps {:.2} (endpoint {})", tw.min_period * 1e12, tw.endpoint);
     let _ = writeln!(r, "min_period_ps {:.2}\nmin_period_certificate_ps {:.2}\nsetup_slack_ps {:.2}\nhold_slack_ps {:.2}\nendpoint {}", t.min_period * 1e12, t.min_period_error * 1e12, t.setup_slack * 1e12, t.hold_slack * 1e12, t.endpoint);
-    let _ = writeln!(r, "driven_nets {} above_table_load {} below_table_load {} max_load_ff {:.2} (table {:.0}-{:.0} fF)", driven.len(), driven.iter().filter(|&&l| l > hi).count(), driven.iter().filter(|&&l| l < lo).count(), driven.iter().cloned().fold(0.0, f64::max) * 1e15, lo * 1e15, hi * 1e15);
+    // Nets are counted once: each has one driver, a cell or a flip-flop.
+    let [cells, clk_q] = &t.outside;
+    let _ = writeln!(r, "lookups_outside_tables {} nets_outside_load {} nets_outside_slew {}", t.lookups_outside(), cells.load_nets.len() + clk_q.load_nets.len(), cells.slew_nets.len() + (clk_q.slew > 0) as usize);
+    let _ = writeln!(r, "outside_cell_arcs {}\noutside_clock_to_q {}", cells.describe(), clk_q.describe());
     let _ = writeln!(r, "worst_held_out_delay_error_pct {:.2}", cert * 100.0);
     r.push_str("critical_path (cell edge arrival_ps net)\n");
     for st in &t.critical {

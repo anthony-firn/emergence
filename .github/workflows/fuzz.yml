@@ -1,0 +1,50 @@
+# A short, fixed-seed differential fuzzing campaign on every change to the
+# chip flow (about 40 s once cached). Long campaigns run locally: see
+# analysis/chip_fuzz.md.
+name: Chip differential fuzzing
+on:
+  push:
+    paths:
+      - "fluid/crates/chip/**"
+      - "fluid/crates/chip-fuzz/**"
+      - "fluid/crates/semiconductor/**"
+      - "fluid/projects/mini-cpu/mini8.v"
+      - "web/cad/data/tt_motor_controller.v"
+      - "fluid/Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  pull_request:
+    paths:
+      - "fluid/crates/chip/**"
+      - "fluid/crates/chip-fuzz/**"
+      - "fluid/crates/semiconductor/**"
+      - "fluid/projects/mini-cpu/mini8.v"
+      - "web/cad/data/tt_motor_controller.v"
+      - "fluid/Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fluid
+      - name: Install Icarus Verilog and Yosys
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends iverilog yosys
+          iverilog -V 2>&1 | head -1
+          yosys -V
+      - name: Fixed-seed fuzzing, RTL interpreter against gate netlist
+        working-directory: fluid
+        run: cargo test --locked -p chip-fuzz
+      - name: Random modules against Icarus Verilog, Yosys and Emergence's netlist in Icarus (seed 1)
+        working-directory: fluid
+        run: |
+          cargo build --locked --profile test -p chip --example export_eda
+          cargo run --locked --profile test -p chip-fuzz -- designs --seed 1 --cases 150 --oracle all

@@ -15,26 +15,25 @@ they are treated differently because their noise is different.
 
 ## What is measured
 
-**Quality of results (QoR), deterministic.** 52 numbers:
+**Quality of results (QoR), deterministic.** 58 numbers:
 
 | group | metrics |
 |---|---|
 | netlist | cells by type (INV, NAND2, NOR2, XOR2, FA, DFF) and total, flip-flops, transistors, nets, logic depth (cells on the longest path) |
 | checks | equivalence points, exhaustive or sampled, result; cycles the RTL and gates agree in a 120-cycle lockstep run, and a hash of the outputs |
-| per corner (1.08 V 425 K, 1.20 V 300 K, 1.32 V 250 K) | `chip::sta` critical path and its interpolation certificate, setup slack at 400 MHz, hold slack, stages on the critical path, endpoint; nets whose load lies beyond their driving cell's characterised table, and the largest net load; energy per cycle, switching, leakage and total power |
+| per corner (1.08 V 425 K, 1.20 V 300 K, 1.32 V 250 K) | `chip::sta` critical path and its interpolation estimate, setup slack at 400 MHz, hold slack, stages on the critical path, endpoint; lookups outside the characterised tables as `chip::sta` counts them (`Timing::outside`): nets loaded past a table's load axis (`over_table`), lookups off either axis, the largest net load and the largest input slew; energy per cycle, switching, leakage and total power |
 
 The critical path is what `chip::sta` reports, not a signed-off clock. The
-independent OpenSTA check (PR #4) found that `chip::sta` clamps table lookups
-beyond the 12 fF edge of the load axis: 55 of mini8's nets are loaded past it
-(up to 186 fF), and the nominal path is near 2,396 ps rather than the
-2,044.7 ps recorded here. The over-table count is tracked for that reason.
-Characterising the cells over the loads mini8 drives (wider tables) would take
-the count from 55 to 0 and the nominal path to about 2,322–2,396 ps; flagging
-the clamped lookups instead leaves the loads, and so the count, as they are.
-Either is an intended QoR change, made through one reviewed baseline edit
-(below). Wider tables also make characterisation do more work, very likely
-more than the 1 % instruction gate allows, so that PR will need the
-`perf-regression-accepted` label as well.
+independent OpenSTA check (PR #4) found that `chip::sta` clamped table
+lookups beyond the 12 fF edge of the load axis: 55 of mini8's nets were
+loaded past it (up to 186 fF), and the nominal path of 2,044.7 ps was
+optimistic. PR #8 characterises the cells to 250 fF and 2 ns: the count is 0
+at every corner and the nominal path 2,321.9 ps over 32 stages. That is the
+first baseline. `sta::analyse` and `power::analyse` still clamp a lookup
+outside the tables to its edge by design, and `chip::corners` refuses a
+design that has any; the harness calls the two directly, so it records the
+count rather than failing, and a design change that leaves the tables again
+shows on the trend and fails the gate as a QoR change.
 
 **Tool performance.** Instructions executed by each stage, and wall time.
 
@@ -64,7 +63,9 @@ baseline for equality, every float to the last bit.
   "earlier".
 * Each run also checks determinism directly: the timed runs (3 on a PR, 5 on
   `main`) must agree with each other, and the design-level numbers must agree
-  with the run under valgrind.
+  with the run under valgrind. That run reads the nominal library back from
+  the disk cache, so its timing and power must also match the fresh library's
+  to the bit (below).
 
 The compiler is pinned (Rust 1.100.1). The runner image is not: `ubuntu-24.04`
 is a label GitHub moves to a new image version about every week (glibc stays
@@ -82,14 +83,12 @@ retained from this change's CI runs up to run 47577963342, on four
 hosted-runner CPU types (Intel Xeon 6975P-C ×21, AMD EPYC 9V45 ×11, Intel Xeon
 Platinum 8370C ×2 and 8573C ×2; rustc 1.100.1).
 
-Libraries are always characterised fresh (`FLUID_CACHE` must be empty). This
-matters beyond speed: a library read back from the disk cache differs from a
-fresh one by up to 1 ulp, because `serde_json` is built without
-`float_roundtrip`, and that moves the critical path in its last bit. A flow
-that loaded cached libraries would not be reproducible to the bit, and anyone
-running the flow with a warm cache gets last bits that differ from these.
-Turning on `float_roundtrip` in the chip crate would remove the difference;
-that is left to a separate change.
+The timed runs characterise the libraries fresh (`FLUID_CACHE` must be
+empty), since characterisation is most of the time they measure. Before
+PR #8 this also kept QoR exact: `serde_json` read a cached library back up to
+1 ulp off, which moved the critical path in its last bit. PR #8 turned on its
+`float_roundtrip`, and a library read from the cache now gives the same QoR
+to the bit (checked locally and in every CI run, which fails if it does not).
 
 ## Tool performance is gated on instruction counts
 
@@ -114,18 +113,19 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   (`CellKind::ALL` and the flip-flop; today INV, NAND2, NOR2, XOR2, FA, DFF),
   so a new cell kind is counted without a change here. The units run in
   parallel, the longest (FA, 43.5 G instructions) first.
-* **The per-cell recipe is checked, partly.** Counting one cell per process
-  means the harness builds each cell the way `chip::library::at` builds the
-  library; today the harness holds its own copy of that recipe. The timed run
-  prints checksums of the library it built, and each cell's count run must
-  reproduce its cell's checksum (to a relative 1e-9), or the run fails. The
-  checksum covers the delay tables, and the flip-flop's setup and hold, but
-  not the certificates, so a change to how certificates are built would not
-  be caught. Planned next, once the wider-table change is on `main`: one
-  per-cell function in `chip::library` that both `library::at` and the
-  harness call, and a checksum of every number in a cell.
-* **Same instrument.** Every record stores a hash of the harness and
-  `perf.py`. A PR's base is built with the PR's harness, else with its own;
+* **The per-cell recipe is checked.** `chip::library::at` builds the library
+  from `characterise_cell` (on the grid, with certificates) and
+  `characterise_dff` (likewise, with the flip-flop's certificates), and the
+  harness's `cell:` runs call the same two functions. The timed run prints a
+  checksum of every number in each cell of the library it built (the sum per
+  field, 27 fields for a gate, 32 for the flip-flop), and each cell's count
+  run must reproduce every field to a relative 1e-9 or the run fails.
+  Commits from before these functions are built with a frozen copy of their
+  era's recipe (`--cfg perf_legacy_v1` from PR #8, `perf_legacy_v0` before
+  it), which the same checksums check against the commit's own library.
+* **Same instrument.** Every record stores a hash of the harness, its build
+  flags and `perf.py`. A PR's base is built with the PR's harness (with a
+  frozen recipe if it predates the per-cell functions), else with its own;
   a base whose per-cell runs do not reproduce its library is recorded as such
   rather than failing the job. In either case the gate says the base was
   measured by another instrument, and still compares: growth over 1 % needs
@@ -232,9 +232,11 @@ summaries carry a Markdown table of recent commits.
 commits of `main` too, one runner each, with the current harness copied into
 each old checkout (the harness is the instrument; the commit's own copy is
 used if the current one does not compile there). The first push to `main`,
-while `perf-data` does not exist, does this by itself for 20 commits, so the
-trend starts with history. `main` has 12 first-parent commits before this
-change, and the current harness compiles at all of them, so the whole
-history will be measured. The publish path was tested from this branch into
+while `perf-data` does not exist, does this by itself for 30 commits (the
+most one run takes), so the trend starts with history: that reaches back
+past PR #4 whether this change lands as one commit or as its own commits, and
+shows PR #8's QoR step. The current harness builds at all of them, with the frozen recipe
+of their era where needed (checked at `main`'s tip and at commits before
+PR #8 and before PR #4). The publish path was tested from this branch into
 a throwaway `perf-data-test-*` branch (three commits, then an append), since
 deleted.

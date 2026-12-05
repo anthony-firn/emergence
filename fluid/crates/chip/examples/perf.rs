@@ -8,12 +8,19 @@
 //!   libraries are characterised here, not read from a cache.
 //! * `flow`: every stage but characterisation, at the nominal corner, with
 //!   the library read from `FLUID_CACHE` (an `all` run fills it).
-//! * `cell:KIND`: characterise one cell at the nominal corner, as
-//!   `chip::library::at` does, and print a checksum of its delay tables.
+//! * `cell:KIND`: characterise one cell at the nominal corner with
+//!   `chip::library`'s own per-cell functions, the ones `library::at` builds
+//!   the library from, and print a checksum of every number in it.
 //! * `cells`: the library's cells (`CellKind::ALL` and `DFF`).
 //!
 //! `all` also prints the cells and the checksums of the nominal library it
-//! built, so CI can check that `cell:` still builds what the library builds.
+//! built, so CI can check that `cell:` builds what the library builds.
+//!
+//! Commits from before `chip::library` had per-cell functions are built,
+//! when the default build fails, with that era's recipe frozen here:
+//! `--cfg perf_legacy_v1` for the wider-table library (flip-flop
+//! certificates, `Timing::outside`), else `--cfg perf_legacy_v0` for the one
+//! before it. The checksums check the recipe against each commit's library.
 //!
 //! QoR is deterministic: the same source gives the same bits, so CI compares
 //! it exactly with a checked-in baseline. CI gates tool performance on the
@@ -21,19 +28,19 @@
 //! entry, dumped on exit), which is why they are never inlined and keep
 //! unmangled names. Characterisation is most of the work, so CI counts it one
 //! cell per process, in parallel, through the `cell:` mode.
+#![allow(unexpected_cfgs)] // perf_legacy_v0, perf_legacy_v1
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use chip::equiv::{self, netlist_step, Equivalence, Interp};
-use chip::library::{self, CellLib, Corner, CLOCK_SLEWS, HELD, LOADS, SLEWS};
+use chip::library::{self, CellLib, Corner};
 use chip::power::{self, Power};
 use chip::rtl::{self, Dir, Module};
 use chip::sta::{self, Constraints, Timing};
 use chip::synth::{self, Netlist};
-use semiconductor::gates::{self as cells, CellKind, CellTiming, DeviceModel, Ekv};
-use semiconductor::seq::{self, FlopTiming};
-use semiconductor::timing::TimingTable;
+use semiconductor::gates::{CellKind, CellTiming};
+use semiconductor::seq::FlopTiming;
 use serde_json::{json, Map, Value};
 
 /// Supply × temperature corners: the low and high ends of the grid
@@ -120,34 +127,74 @@ fn library_cells() -> Vec<&'static str> {
     CellKind::ALL.iter().map(|k| k.name()).chain(["DFF"]).collect()
 }
 
-fn table_sum(t: &TimingTable) -> f64 {
-    t.delay.iter().flatten().sum()
+fn kind_of(name: &str) -> CellKind {
+    *CellKind::ALL.iter().find(|k| k.name() == name).unwrap_or_else(|| panic!("no cell {name}"))
 }
 
-fn comb_checksum(ct: &CellTiming) -> f64 {
-    ct.outs.iter().flatten().map(|pin| table_sum(&pin.rise) + table_sum(&pin.fall)).sum()
+/// A characterised cell, as the library holds it.
+enum Built {
+    Comb(CellTiming),
+    Dff(FlopTiming),
 }
 
-fn dff_checksum(ff: &FlopTiming) -> f64 {
-    table_sum(&ff.clk_q_rise) + table_sum(&ff.clk_q_fall) + ff.setup_rise + ff.hold_rise
+/// The sum of every number in a characterised cell, per field path (array
+/// indices dropped): tables, axes, certificates, energies, whatever the
+/// library stores, so any change in what is built shows.
+fn checksum(cell: &Built) -> Value {
+    fn walk(v: &Value, path: &str, out: &mut BTreeMap<String, f64>) {
+        match v {
+            Value::Number(n) => *out.entry(path.into()).or_default() += n.as_f64().unwrap_or(0.0),
+            Value::Bool(b) => *out.entry(path.into()).or_default() += f64::from(u8::from(*b)),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, path, out)),
+            Value::Object(o) => o.iter().for_each(|(k, x)| walk(x, &if path.is_empty() { k.clone() } else { format!("{path}.{k}") }, out)),
+            _ => {}
+        }
+    }
+    let v = match cell {
+        Built::Comb(ct) => serde_json::to_value(ct),
+        Built::Dff(ff) => serde_json::to_value(ff),
+    }
+    .unwrap();
+    let mut sums = BTreeMap::new();
+    walk(&v, "", &mut sums);
+    json!(sums)
 }
 
-/// One cell of the library at `corner`, built as `chip::library::at` builds
-/// it; CI compares the checksum with the library's (`all` prints those).
+/// One cell of the library at `corner`, built by the library's own per-cell
+/// functions.
+#[cfg(not(any(perf_legacy_v0, perf_legacy_v1)))]
 #[no_mangle]
 #[inline(never)]
-fn perf_stage_characterise_cell(kind: &str, corner: Corner) -> f64 {
+fn perf_stage_characterise_cell(kind: &str, corner: Corner) -> Built {
+    library::with_model(corner, |model| {
+        if kind == "DFF" { Built::Dff(library::characterise_dff(model)) } else { Built::Comb(library::characterise_cell(model, kind_of(kind))) }
+    })
+    .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The same for commits from before `chip::library` had per-cell functions:
+/// the recipe `library::at` used then, frozen (v1 also certifies the
+/// flip-flop).
+#[cfg(any(perf_legacy_v0, perf_legacy_v1))]
+#[no_mangle]
+#[inline(never)]
+fn perf_stage_characterise_cell(kind: &str, corner: Corner) -> Built {
+    use chip::library::{CLOCK_SLEWS, HELD, LOADS, SLEWS};
+    use semiconductor::gates::{self as cells, DeviceModel, Ekv};
     let n = Ekv::n().at(corner.temp, corner.vdd).unwrap();
     let p = Ekv::p().at(corner.temp, corner.vdd).unwrap();
     let mut model = DeviceModel::new(&n, &p);
     model.vdd = corner.vdd;
     if kind == "DFF" {
-        return dff_checksum(&seq::characterise(&model, &CLOCK_SLEWS, &LOADS));
+        #[allow(unused_mut)]
+        let mut dff = semiconductor::seq::characterise(&model, &CLOCK_SLEWS, &LOADS);
+        #[cfg(perf_legacy_v1)]
+        semiconductor::seq::set_certificates(&model, &mut dff, &chip::library::CLOCK_HELD);
+        return Built::Dff(dff);
     }
-    let kind = *CellKind::ALL.iter().find(|k| k.name() == kind).unwrap_or_else(|| panic!("no cell {kind}"));
-    let mut ct = cells::characterise(&model, kind, &SLEWS, &LOADS);
+    let mut ct = cells::characterise(&model, kind_of(kind), &SLEWS, &LOADS);
     cells::set_certificates(&model, &mut ct, &HELD);
-    comb_checksum(&ct)
+    Built::Comb(ct)
 }
 
 #[no_mangle]
@@ -175,20 +222,37 @@ fn logic_depth(n: &Netlist) -> usize {
     ends.map(|e| depth[e]).max().unwrap_or(0)
 }
 
-/// Nets whose load lies beyond the load axis of the table of the cell (or
-/// flip-flop) driving them, where timing lookups extrapolate or clamp; and
-/// the largest load on any net (F).
-fn beyond_tables(n: &Netlist, lib: &CellLib, loads: &[f64]) -> (usize, f64) {
+/// Where timing left the characterised tables, as `chip::sta` counts it
+/// (`Timing::outside`): nets whose load is off a table's load axis, lookups
+/// off either axis, and the largest load (fF) and input slew (ps) looked up.
+/// `sta::analyse` and `power::analyse` clamp such lookups to the table's
+/// edge by design and carry on (`chip::corners` refuses them), so this is the
+/// number to watch beside the critical path.
+#[cfg(not(perf_legacy_v0))]
+fn table_range(_n: &Netlist, _lib: &CellLib, t: &Timing) -> Vec<(&'static str, Value)> {
+    let nets: std::collections::BTreeSet<usize> = t.outside.iter().flat_map(|o| o.load_nets.iter().copied()).collect();
+    vec![
+        ("over_table", json!(nets.len())),
+        ("outside_lookups", json!(t.lookups_outside())),
+        ("max_load_ff", json!(t.loads.iter().copied().fold(0.0, f64::max) * 1e15)),
+        ("max_slew_ps", json!(t.outside.iter().map(|o| o.max_slew).fold(0.0, f64::max) * 1e12)),
+    ]
+}
+
+/// The same before `chip::sta` counted lookups: nets loaded past the load
+/// axis of the table of the cell (or flip-flop) driving them.
+#[cfg(perf_legacy_v0)]
+fn table_range(n: &Netlist, lib: &CellLib, t: &Timing) -> Vec<(&'static str, Value)> {
     let edge = |axis: &[f64]| axis.last().copied().unwrap_or(f64::INFINITY);
     let mut over = 0;
     for inst in &n.comb.insts {
         let ct = lib.comb.cell(inst.kind);
         for (o, &net) in inst.outs.iter().enumerate() {
-            over += (loads[net] > edge(&ct.outs[o][0].rise.load)) as usize;
+            over += (t.loads[net] > edge(&ct.outs[o][0].rise.load)) as usize;
         }
     }
-    over += n.flops.iter().filter(|f| loads[f.q] > edge(&lib.dff.clk_q_rise.load)).count();
-    (over, loads.iter().copied().fold(0.0, f64::max))
+    over += n.flops.iter().filter(|f| t.loads[f.q] > edge(&lib.dff.clk_q_rise.load)).count();
+    vec![("over_table", json!(over)), ("max_load_ff", json!(t.loads.iter().copied().fold(0.0, f64::max) * 1e15))]
 }
 
 fn timed<T>(seconds: &mut Map<String, Value>, stage: &str, f: impl FnOnce() -> T) -> T {
@@ -212,8 +276,9 @@ fn main() {
     let cached = std::fs::read_dir(&cache).map(|mut d| d.next().is_some()).unwrap_or(false);
     if let Some(kind) = mode.strip_prefix("cell:") {
         let t0 = Instant::now();
-        let check = perf_stage_characterise_cell(kind, Corner::NOMINAL);
-        println!("{}", json!({ "cell": kind, "checksum": check, "seconds": t0.elapsed().as_secs_f64() }));
+        let built = perf_stage_characterise_cell(kind, Corner::NOMINAL);
+        let seconds = t0.elapsed().as_secs_f64();
+        println!("{}", json!({ "cell": kind, "checksum": checksum(&built), "seconds": seconds }));
         return;
     }
     let corners = match mode.as_str() {
@@ -255,20 +320,20 @@ fn main() {
         let lib = if cached { library::at(*corner).unwrap() } else { timed(&mut s, &format!("characterise.{name}"), || perf_stage_characterise(*corner)) };
         if *name == CORNERS[1].0 {
             for k in CellKind::ALL {
-                checksums.insert(k.name().into(), json!(comb_checksum(lib.comb.cell(k))));
+                checksums.insert(k.name().into(), checksum(&Built::Comb(lib.comb.cell(k).clone())));
             }
-            checksums.insert("DFF".into(), json!(dff_checksum(&lib.dff)));
+            checksums.insert("DFF".into(), checksum(&Built::Dff(lib.dff.clone())));
         }
         let t = timed(&mut s, &format!("sta.{name}"), || perf_stage_sta(&n, &lib, &c));
         let p = timed(&mut s, &format!("power.{name}"), || perf_stage_power(&n, &lib, &c, &a));
-        // What chip::sta reports, not a signed-off fmax: lookups beyond a
-        // table's range are clamped (counted below), so treat it as the
-        // engine's output and watch `over_table`.
+        // What chip::sta reports, not a signed-off fmax: lookups outside a
+        // table clamp to its edge (counted below), so read it beside
+        // `over_table` and `outside_lookups`.
         q.insert(format!("{name}.sta_path_ps"), json!(t.min_period * 1e12));
         q.insert(format!("{name}.sta_path_cert_ps"), json!(t.min_period_error * 1e12));
-        let (over, max_load) = beyond_tables(&n, &lib, &t.loads);
-        q.insert(format!("{name}.over_table"), json!(over));
-        q.insert(format!("{name}.max_load_ff"), json!(max_load * 1e15));
+        for (key, v) in table_range(&n, &lib, &t) {
+            q.insert(format!("{name}.{key}"), v);
+        }
         q.insert(format!("{name}.setup_slack_ps"), json!(t.setup_slack * 1e12));
         q.insert(format!("{name}.hold_slack_ps"), json!(t.hold_slack * 1e12));
         q.insert(format!("{name}.critical_stages"), json!(t.critical.len()));

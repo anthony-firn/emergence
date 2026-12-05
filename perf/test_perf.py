@@ -57,7 +57,7 @@ class Perf(unittest.TestCase):
         ins["characterise"] = sum(ins[f"characterise.{k}"] for k in cells)
         ins["total"] = ins["characterise"] + sum(ins[k] for k in FLOW)
         return {"schema": 1, "sha": sha, "short": sha[:7], "date": "2026-12-05T12:00:00+00:00", "subject": "test",
-                "qor": dict(qor or self.baseline["qor"]), "deterministic": True, "instructions": ins,
+                "qor": dict(qor or self.baseline["qor"]), "deterministic": True, "cache_exact": True, "instructions": ins,
                 "seconds": {k: [0.1, 0.1, 0.1] for k in [*FLOW[:5], "characterise.v120_t300", "sta.v120_t300", "power.v120_t300"]},
                 "env": ENV, "harness": "current", "harness_sha256": harness, "cells": cells, "run": "https://example.invalid/run/1"}
 
@@ -77,14 +77,18 @@ class Perf(unittest.TestCase):
     def changed(self, **kv):
         return {**self.baseline["qor"], **kv}
 
+    def stepped(self):
+        return self.changed(**{"v120_t300.over_table": self.baseline["qor"]["v120_t300.over_table"] + 7})
+
     # ------------------------------------------------------------ gate: QoR
 
     def test_qor_change_fails_with_diff_and_proposal(self):
-        qor = self.changed(**{"v120_t300.over_table": 0, "v120_t300.sta_path_ps": 2396.2})
+        over = self.baseline["qor"]["v120_t300.over_table"]
+        qor = self.changed(**{"v120_t300.over_table": over + 7, "v120_t300.sta_path_ps": 2396.2})
         code, md, proposed = self.gate(self.record(self.base), self.record("b" * 40, qor))
         self.assertEqual(code, 1)
         self.assertIn("**FAIL**", md)
-        self.assertIn("| `v120_t300.over_table` | 55 | 0 |", md)
+        self.assertIn(f"| `v120_t300.over_table` | {over} | {over + 7} |", md)
         p = json.loads(proposed.read_text())
         self.assertEqual(p["qor"], qor)
         self.assertTrue(p["reason"].startswith("EDIT"))
@@ -113,7 +117,7 @@ class Perf(unittest.TestCase):
         self.assertNotIn("Either the runner's environment changed", md)
 
     def test_baseline_update_with_reason_passes(self):
-        qor = self.changed(**{"v120_t300.over_table": 0})
+        qor = self.stepped()
         write(self.repo / "perf/mini8-qor.json", json.dumps({**self.baseline, "reason": "Wider load tables", "qor": qor}))
         code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, qor))
         self.assertEqual(code, 0, md)
@@ -121,7 +125,7 @@ class Perf(unittest.TestCase):
         self.assertIn("### Baseline updated in this PR", md)
 
     def test_baseline_update_with_placeholder_reason_fails(self):
-        qor = self.changed(**{"v120_t300.over_table": 0})
+        qor = self.stepped()
         write(self.repo / "perf/mini8-qor.json", json.dumps({**self.baseline, "reason": "EDIT: why", "qor": qor}))
         code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, qor))
         self.assertEqual(code, 1)
@@ -153,6 +157,24 @@ class Perf(unittest.TestCase):
         code, md, _ = self.gate(base, self.record("b" * 40, scale=1.02))
         self.assertEqual(code, 1)
         self.assertIn("the base's per-cell runs (DFF) did not reproduce its library's cells", md)
+
+    def test_cell_checksums_compare_field_by_field(self):
+        sys.path.insert(0, str(self.repo / "perf"))
+        try:
+            import perf
+        finally:
+            sys.path.pop(0)
+        a = {"outs.rise.delay": 1e-9, "outs.rise.cert_error": 2e-12}
+        self.assertTrue(perf.same_cell(a, {k: v * (1 + 1e-12) for k, v in a.items()}))
+        self.assertFalse(perf.same_cell(a, {**a, "outs.rise.cert_error": 2.1e-12}))
+        self.assertFalse(perf.same_cell(a, {"outs.rise.delay": 1e-9}))
+        self.assertFalse(perf.same_cell(a, 1e-9))
+
+    def test_a_lossy_library_cache_fails(self):
+        head = {**self.record("b" * 40), "cache_exact": False}
+        code, md, _ = self.gate(self.record(self.base), head)
+        self.assertEqual(code, 1)
+        self.assertIn("read back from the disk cache", md)
 
     def test_new_cell_is_shown_and_total_gated(self):
         code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, cells=CELLS + ["BUF"]))
@@ -211,7 +233,7 @@ class Perf(unittest.TestCase):
 
     def test_publish_orders_by_commit_time_and_marks_steps(self):
         recs = self.tmp / "records"
-        new = self.record("c" * 40, self.changed(**{"v120_t300.over_table": 0}))
+        new = self.record("c" * 40, self.stepped())
         new.update(date="2026-12-06T10:00:00-08:00", baseline={"reason": "Wider load tables", "matches": True})
         old = self.record("a" * 40)
         old.update(date="2026-12-06T09:00:00-08:00", baseline={"reason": "Initial", "matches": True})

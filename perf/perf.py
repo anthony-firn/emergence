@@ -41,6 +41,10 @@ ACCEPT_LABEL = "perf-regression-accepted"
 # Not a gate: a note when the PR's whole run is this much slower than its
 # base's on the same runner (A/A: under 0.5 %).
 WALL_NOTICE_PCT = 3.0
+# The harness's frozen cell recipes for commits before chip::library had
+# per-cell functions, newest first: the wider-table library with flip-flop
+# certificates and Timing::outside (#8), and the one before it.
+LEGACY = ["--cfg perf_legacy_v1", "--cfg perf_legacy_v0"]
 CORNERS = {"v108_t425": "1.08 V, 425 K", "v120_t300": "1.20 V, 300 K", "v132_t250": "1.32 V, 250 K"}
 NOMINAL = "v120_t300"
 # Instruction counts (callgrind, nominal corner): the flow's stages, in one
@@ -164,8 +168,9 @@ def chip_crates():
 def cmd_build(a):
     """Build the harness at each revision, in its own worktree. The harness
     is the measuring instrument, so every revision gets the current one
-    (old commits predate it); if that does not compile there, the
-    revision's own copy is tried."""
+    (old commits predate it). If that does not compile there, the current one
+    with a frozen cell recipe of an earlier library (LEGACY, newest first) is
+    tried, then the revision's own copy."""
     work = Path(a.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     current = (ROOT / HARNESS).read_bytes()
@@ -178,16 +183,20 @@ def cmd_build(a):
         path = src / HARNESS
         own = path.read_bytes() if path.exists() else None
         info = {"sha": sha, "design": str(src / DESIGN)}
-        attempts = [current] + ([own] if own not in (None, current) else [])
-        for text in attempts:
+        attempts = [(current, "")] + [(current, f) for f in LEGACY] + ([(own, "")] if own not in (None, current) else [])
+        for text, flags in attempts:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(text)
+            env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target")}
+            if flags:
+                env["RUSTFLAGS"] = f"{os.environ.get('RUSTFLAGS', '')} {flags}".strip()
             r = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "chip", "--example", "perf"],
-                               cwd=src / "fluid", env={**os.environ, "CARGO_TARGET_DIR": str(work / "target")})
+                               cwd=src / "fluid", env=env)
             if r.returncode == 0:
-                info["harness"] = "current" if text == current else "own"
-                # The instrument: the harness built and the script measuring.
-                info["harness_sha256"] = hashlib.sha256(text + b"\0" + Path(__file__).read_bytes()).hexdigest()[:16]
+                info["harness"] = ("current" if text == current else "own") + (f" ({flags.split()[-1]})" if flags else "")
+                # The instrument: the harness built, how, and the script measuring.
+                info["harness_sha256"] = hashlib.sha256(
+                    text + b"\0" + flags.encode() + b"\0" + Path(__file__).read_bytes()).hexdigest()[:16]
                 info["bin"] = str(work / f"perf-{sha[:12]}")
                 shutil.copy2(work / "target/release/examples/perf", info["bin"])
                 break
@@ -302,7 +311,7 @@ def count_units(slots, work):
         else:
             kind = mode[5:]
             want, got = slots[i]["checksums"].get(kind), json.loads(stdout)["checksum"]
-            if want is not None and not math.isclose(got, want, rel_tol=1e-9):
+            if want is not None and not same_cell(got, want):
                 if i == max(slots):
                     sys.exit(f"cell:{kind} built a cell that differs from the library's: "
                              f"perf_stage_characterise_cell in {HARNESS} no longer builds what chip::library::at builds")
@@ -317,6 +326,15 @@ def count_units(slots, work):
         c["characterise"] = sum(c[f"characterise.{k}"] for k in slots[i]["cells"])
         c["total"] = sum(c[k] for k in FLOW) + c["characterise"]
     return results
+
+
+def same_cell(a, b):
+    """Checksums (sums per field) of two characterised cells agree: the same
+    fields, each to a relative 1e-9 (valgrind's libm may differ in last bits).
+    Harnesses from before the per-field checksum print one number."""
+    if isinstance(a, (int, float)) or isinstance(b, (int, float)):
+        return isinstance(a, (int, float)) and isinstance(b, (int, float)) and math.isclose(a, b, rel_tol=1e-9)
+    return a.keys() == b.keys() and all(math.isclose(a[k], b[k], rel_tol=1e-9) for k in a)
 
 
 def baseline_at(sha, qor):
@@ -387,10 +405,13 @@ def cmd_measure(a):
                 "cells": s["cells"],
                 "qor": qors[0],
                 # Every timed run gave the same QoR, and the run under valgrind the
-                # same design-level QoR (its corner numbers use the disk-cached
-                # library, which serde_json reads back up to 1 ulp off).
+                # same design-level QoR.
                 "deterministic": all(q == qors[0] for q in qors) and all(
                     qors[0][k] == v for k, v in counted[i]["qor"].items() if k.split(".")[0] not in CORNERS),
+                # The run under valgrind reads the nominal library back from the
+                # disk cache: its timing and power match a fresh library's to the
+                # bit. False before serde_json's float_roundtrip (one ulp off).
+                "cache_exact": all(qors[0][k] == v for k, v in counted[i]["qor"].items() if k.split(".")[0] in CORNERS),
                 "instructions": counted[i]["counts"],
                 "seconds": {k: [r["seconds"][k] for r in runs[i]] for k in runs[i][0]["seconds"]},
                 "env": env,
@@ -465,6 +486,9 @@ def cmd_gate(a):
     # QoR: exact, against the checked-in baseline.
     if not head["deterministic"]:
         failures.append("QoR differed between runs of the same build: the flow is not deterministic")
+    if head.get("cache_exact") is False:
+        failures.append("timing or power differs when the library is read back from the disk cache, "
+                        "not characterised: the cache no longer stores floats exactly")
     diff = qor_diff(baseline["qor"], head["qor"])
     # The base measured on this runner against the baseline at the base: if it
     # differs too, the runner's environment moved the numbers, not this PR.

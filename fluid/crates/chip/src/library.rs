@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use semiconductor::gates::{DeviceModel, Ekv};
+use rayon::prelude::*;
+use semiconductor::gates::{self, CellKind, CellTiming, DeviceModel, Ekv};
 use semiconductor::seq::{self, FlopTiming};
-use semiconductor::timing::{build_library, Library};
+use semiconductor::timing::Library;
 
 /// Characterisation grid (input slew 10–90 %, load), and the held-out
 /// points that certify interpolation (`analysis/gates.md`). The grid reaches
@@ -114,6 +115,32 @@ pub fn preload(lib: CellLib) {
     memo().lock().unwrap().insert(key, Arc::new(lib));
 }
 
+/// Calls `f` with the device model the library is characterised with at
+/// `corner`.
+pub fn with_model<T>(corner: Corner, f: impl FnOnce(&DeviceModel) -> T) -> Result<T, String> {
+    let n = Ekv::n().at(corner.temp, corner.vdd)?;
+    let p = Ekv::p().at(corner.temp, corner.vdd)?;
+    let mut model = DeviceModel::new(&n, &p);
+    model.vdd = corner.vdd;
+    Ok(f(&model))
+}
+
+/// One combinational cell of the library: on the grid, with certificates.
+/// `at` builds the library from this and `characterise_dff`, and so does the
+/// CI measurement harness (`examples/perf.rs`), one cell at a time.
+pub fn characterise_cell(model: &DeviceModel, kind: CellKind) -> CellTiming {
+    let mut ct = gates::characterise(model, kind, &SLEWS, &LOADS);
+    gates::set_certificates(model, &mut ct, &HELD);
+    ct
+}
+
+/// The library's flip-flop: on the clock-to-Q grid, with certificates.
+pub fn characterise_dff(model: &DeviceModel) -> FlopTiming {
+    let mut dff = seq::characterise(model, &CLOCK_SLEWS, &LOADS);
+    seq::set_certificates(model, &mut dff, &CLOCK_HELD);
+    dff
+}
+
 /// The library at `corner`: from memory, else the disk cache, else
 /// characterised (and cached).
 pub fn at(corner: Corner) -> Result<Arc<CellLib>, String> {
@@ -129,14 +156,11 @@ pub fn at(corner: Corner) -> Result<Arc<CellLib>, String> {
         memo().lock().unwrap().insert(key, l.clone());
         return Ok(l);
     }
-    let n = Ekv::n().at(corner.temp, corner.vdd)?;
-    let p = Ekv::p().at(corner.temp, corner.vdd)?;
-    let mut model = DeviceModel::new(&n, &p);
-    model.vdd = corner.vdd;
-    let comb = build_library(&model, &SLEWS, &LOADS, &HELD);
-    let mut dff = seq::characterise(&model, &CLOCK_SLEWS, &LOADS);
-    seq::set_certificates(&model, &mut dff, &CLOCK_HELD);
-    let lib = CellLib { corner, comb, dff };
+    let lib = with_model(corner, |model| CellLib {
+        corner,
+        comb: Library { cells: CellKind::ALL.par_iter().map(|&k| characterise_cell(model, k)).collect(), vdd: model.vdd },
+        dff: characterise_dff(model),
+    })?;
     store(&lib);
     let lib = Arc::new(lib);
     memo().lock().unwrap().insert(key, lib.clone());

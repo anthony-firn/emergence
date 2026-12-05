@@ -41,7 +41,7 @@ env:
   DATA_BRANCH: ${{ inputs.data_branch || 'perf-data' }}
   # The first push to main, while DATA_BRANCH does not exist, also measures
   # this many earlier commits, so the trend starts with history.
-  BOOTSTRAP_BACKFILL: "20"
+  BOOTSTRAP_BACKFILL: "30"
 
 jobs:
   plan:

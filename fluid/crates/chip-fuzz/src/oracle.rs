@@ -63,9 +63,7 @@ impl Oracle {
             let dat = run("yosys-config", &["--datdir"]).map(|s| s.trim().to_string()).unwrap_or_else(|_| "/usr/share/yosys".into());
             simcells = Some(Path::new(&dat).join("simcells.v"));
         }
-        let dir = std::env::temp_dir().join(format!("chip-fuzz-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok(Oracle { icarus, yosys, netlist, dir, simcells })
+        Ok(Oracle { icarus, yosys, netlist, dir: scratch_dir()?, simcells })
     }
 
     fn path(&self, f: &str) -> String {
@@ -131,6 +129,22 @@ impl Oracle {
         }
         if differ.is_empty() { Ok(()) } else { Err(("oracle", differ.join("; "))) }
     }
+}
+
+/// A new private directory (mode 0700) under the temp dir: never one that
+/// already exists, so another user cannot plant files in it.
+fn scratch_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    for k in 0..100u32 {
+        let dir = std::env::temp_dir().join(format!("chip-fuzz-{}-{:08x}", std::process::id(), nanos.wrapping_add(k.wrapping_mul(0x9E37_79B9))));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err("no free scratch directory".into())
 }
 
 impl Drop for Oracle {

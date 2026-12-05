@@ -126,7 +126,7 @@ generate different modules today.
 | Where | Seed | Options | Modules | Result |
 |---|---|---|---|---|
 | CI test, every PR | 1 | in process | 1000 | no mismatch |
-| CI, every PR | 1 | `--oracle all` | 150 | no mismatch (about 20 s) |
+| CI, every PR | 1 | `--oracle all` | 150 | no mismatch (18–27 s; whole job 1 min 40 s) |
 | local | 1\* | `--wide`, in process | 2561 | bug 1 at case 2562; then 10 000 without a mismatch |
 | local | 2 | in process | 20 000 | no mismatch (153 s, one core) |
 | local | 1 | `--wide`, in process | 10 000 | no mismatch |
@@ -244,7 +244,7 @@ is not re-tested here.
 
 ```sh
 cd fluid
-cargo test -p chip-fuzz                       # fixed seeds, every PR (about 10 s)
+cargo test -p chip-fuzz                       # fixed seeds, every PR (4 s in CI)
 cargo run --release -p chip-fuzz -- stimulus --seed 7 --cases 10000
 cargo run --release -p chip-fuzz -- designs --seed 7 --cases 100000
 cargo run --release -p chip-fuzz -- designs --seed 7 --cases 20000 --wide

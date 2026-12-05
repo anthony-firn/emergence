@@ -1,6 +1,6 @@
 # A short, fixed-seed differential fuzzing campaign on every change to the
-# chip flow (about 40 s once cached). Long campaigns run locally: see
-# analysis/chip_fuzz.md.
+# chip flow (the whole job takes under two minutes with the Rust cache).
+# Long campaigns run locally: see analysis/chip_fuzz.md.
 name: Chip differential fuzzing
 on:
   push:

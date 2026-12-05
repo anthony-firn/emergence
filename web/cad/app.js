@@ -44,3 +44,4 @@ window.emergence = Object.freeze({
   file: () => project.file(),
   undo: () => project.bus.undo(), redo: () => project.bus.redo(),
 });
+

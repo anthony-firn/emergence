@@ -1,0 +1,22 @@
+design add8
+cells {"DFF": 25, "FA": 7, "INV": 1, "NAND2": 1, "XOR2": 1}
+transistors 780
+constraints period_ps 2500.0 clock_slew_ps 80.0 input_slew_ps 80.0 input_delay_ps 100.0 output_delay_ps 0.0 output_load_ff 5.0 wire_ff_per_fanout 1.0
+min_period_ps 981.82
+min_period_certificate_ps 23.11
+setup_slack_ps 1518.18
+hold_slack_ps 97.16
+endpoint s[7] (setup)
+driven_nets 42 above_table_load 0 below_table_load 0 max_load_ff 9.73 (table 1-12 fF)
+worst_held_out_delay_error_pct 5.45
+critical_path (cell edge arrival_ps net)
+  DFF clk→Q fall 116.19 rb[0]
+  NAND2 rise 156.40 emg_n44
+  INV fall 193.54 emg_n45
+  FA fall 286.42 emg_n47
+  FA fall 394.69 emg_n49
+  FA fall 502.97 emg_n51
+  FA fall 611.25 emg_n53
+  FA fall 719.53 emg_n55
+  FA fall 827.81 emg_n57
+  FA rise 924.57 emg_n58

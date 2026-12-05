@@ -1,0 +1,4 @@
+netlist,cells,flip_flops,transistors,lib_area,cell_mix
+emergence (chip::synth),738,53,3696,,DFF:53 FA:7 INV:205 NAND2:403 NOR2:59 XOR2:11
+yosys_abc_emergence_cells,461,53,2550,2550.000000,EMG_DFF:53 EMG_INV:48 EMG_NAND2:182 EMG_NOR2:173 EMG_XOR2:5
+yosys_abc_ihp_sg13g2,315,53,3102,4871.588400,sg13g2_a21o_1:10 sg13g2_a21oi_1:47 sg13g2_a221oi_1:4 sg13g2_a22oi_1:2 sg13g2_and2_1:7 sg13g2_and3_1:3 sg13g2_and4_1:1 sg13g2_dfrbpq_1:53 sg13g2_inv_1:42 sg13g2_nand2_1:24 sg13g2_nand2b_1:5 sg13g2_nand3_1:6 sg13g2_nand3b_1:1 sg13g2_nand4_1:2 sg13g2_nor2_1:18 sg13g2_nor2b_1:13 sg13g2_nor3_1:10 sg13g2_o21ai_1:56 sg13g2_or2_1:2 sg13g2_or4_1:1 sg13g2_tiehi:1 sg13g2_xnor2_1:2 sg13g2_xor2_1:5

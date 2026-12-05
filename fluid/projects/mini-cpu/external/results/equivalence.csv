@@ -1,0 +1,3 @@
+netlist,equiv_points,proven,unproven,result
+emergence,64,64,0,proven equivalent
+20 single-gate mutants,,,,19 of 20 caught

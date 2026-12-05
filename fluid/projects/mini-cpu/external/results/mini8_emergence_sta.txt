@@ -1,0 +1,46 @@
+design mini8
+cells {"DFF": 53, "FA": 7, "INV": 205, "NAND2": 403, "NOR2": 59, "XOR2": 11}
+transistors 3696
+constraints period_ps 2500.0 clock_slew_ps 80.0 input_slew_ps 80.0 input_delay_ps 100.0 output_delay_ps 0.0 output_load_ff 5.0 wire_ff_per_fanout 1.0
+min_period_ps 2044.67
+min_period_certificate_ps 66.52
+setup_slack_ps 455.33
+hold_slack_ps 177.71
+endpoint zero (setup)
+driven_nets 745 above_table_load 55 below_table_load 1 max_load_ff 186.03 (table 1-12 fF)
+worst_held_out_delay_error_pct 5.45
+critical_path (cell edge arrival_ps net)
+  DFF clk→Q rise 109.67 pc[1]
+  INV fall 162.28 emg_n59
+  NOR2 rise 211.02 emg_n82
+  INV fall 249.04 emg_n85
+  NOR2 rise 294.04 emg_n86
+  INV fall 331.51 emg_n89
+  NAND2 rise 364.90 emg_n128
+  NAND2 fall 433.35 emg_n130
+  NAND2 rise 487.77 emg_n176
+  NAND2 fall 536.42 emg_n177
+  NAND2 rise 575.62 emg_n208
+  NAND2 fall 621.68 emg_n209
+  NAND2 rise 660.46 emg_n240
+  NAND2 fall 734.20 emg_n241
+  NAND2 rise 788.67 emg_n271
+  INV fall 829.35 emg_n272
+  FA fall 923.02 emg_n274
+  FA fall 1031.30 emg_n276
+  FA fall 1139.58 emg_n278
+  FA fall 1247.86 emg_n280
+  FA fall 1356.14 emg_n282
+  FA fall 1464.42 emg_n284
+  FA fall 1550.70 emg_n285
+  NAND2 rise 1589.47 emg_n315
+  NAND2 fall 1631.58 emg_n317
+  NAND2 rise 1670.76 emg_n340
+  NAND2 fall 1716.81 emg_n341
+  NAND2 rise 1755.60 emg_n356
+  INV fall 1789.44 emg_n357
+  NOR2 rise 1826.94 emg_n370
+  NAND2 fall 1875.74 emg_n395
+  NAND2 rise 1911.50 emg_n397
+  NAND2 fall 1952.67 emg_n746
+  INV rise 1987.42 emg_n747

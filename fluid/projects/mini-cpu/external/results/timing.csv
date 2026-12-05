@@ -1,0 +1,10 @@
+design,netlist,liberty,engine,min_period_ps,hold_slack_ps,endpoint
+add8,emergence,emergence_1v20_300k,chip::sta,981.82,97.16,s[7] (setup)
+add8,emergence,emergence_1v20_300k,OpenSTA,984.4,97.2,emg_ff7
+mini8,emergence,emergence_1v20_300k,chip::sta,2044.67,177.71,zero (setup)
+mini8,emergence,emergence_1v20_300k,OpenSTA,2488.0,177.7,emg_ff52
+mini8,emergence,emergence_1v20_300k_wide,chip::sta,2321.9,177.71,zero (setup)
+mini8,emergence,emergence_1v20_300k_wide,OpenSTA,2396.3,177.7,emg_ff52
+mini8,yosys_abc_emergence_cells,emergence_1v20_300k,OpenSTA,1935.3,150.0,_868_
+mini8,yosys_abc_emergence_cells,emergence_1v20_300k_wide,OpenSTA,1909.7,150.0,_868_
+mini8,yosys_abc_ihp_sg13g2,ihp_sg13g2_typ_1v20_25c,OpenSTA,2747.3,165.7,_575_

@@ -215,6 +215,21 @@ The critical path at 1.2 V, 337.5 K has 34 stages: instruction decode,
 the register-file multiplexer, a 7-stage ripple carry, the ALU select and
 the zero flag.
 
+## Checked against open-source EDA
+
+[`external-checks.md`](external-checks.md) runs mini8 and this library
+through Yosys, Icarus Verilog and OpenSTA, with the IHP SG13G2 open PDK for
+context (`projects/mini-cpu/external/run.py`):
+
+* Yosys **proves** mini8's netlist equal to the RTL (64 of 64 register and
+  output bits). The sampled check in §3 could only spot-check it.
+* On the same netlist and tables, OpenSTA agrees with §4's timing to 0.3 %
+  when every load is inside the table. In mini8, 55 nets exceed the 12 fF
+  table, where the timing above clamps. Characterised to 250 fF, mini8
+  reaches **431 MHz at 1.2 V and 300 K, not 489 MHz**.
+* Yosys + ABC on the same cells is 31 % smaller and 20 % faster than
+  `chip::synth`.
+
 ## Honest limits
 
 * **One technology.** The 150 nm scaled process of `semiconductor.md`,

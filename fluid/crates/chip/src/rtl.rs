@@ -156,7 +156,12 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     return Err(format!("line {line}: x/z literals are not synthesizable here"));
                 }
                 let v = u128::from_str_radix(&digits, radix).map_err(|_| format!("line {line}: bad literal {digits}"))?;
-                let w = if size_txt.is_empty() { None } else { Some(size_txt.parse().map_err(|_| format!("line {line}: bad size"))?) };
+                let w: Option<usize> = if size_txt.is_empty() { None } else { Some(size_txt.parse().map_err(|_| format!("line {line}: bad size"))?) };
+                // Digits beyond the size are truncated from the left (IEEE 1364-2005 3.5.1).
+                let v = match w {
+                    Some(w) if w < 128 => v & ((1u128 << w) - 1),
+                    _ => v,
+                };
                 out.push((Tok::Num(v, w), line));
             } else {
                 out.push((Tok::Num(size_txt.parse().map_err(|_| format!("line {line}: bad number"))?, None), line));

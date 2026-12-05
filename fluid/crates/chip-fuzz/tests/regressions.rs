@@ -31,3 +31,15 @@ fn a_128_bit_replication_is_interpreted() {
     let m = parse(src).unwrap();
     assert!(check(&m, &synthesize(&m).unwrap(), 2000).unwrap().mismatch.is_none());
 }
+
+/// `chip-fuzz designs --oracle both --seed 1`, case 3: a sized literal with
+/// more digits than its size kept them (1'h2 was 2), where Verilog
+/// truncates from the left (1'h2 is 0).
+#[test]
+fn oversized_literals_are_truncated() {
+    let src = "module fz(input i0, output [2:0] o0);
+                 wire [2:0] w0 = i0;
+                 assign o0 = {w0 | 1'h2};
+               endmodule";
+    assert_eq!(outputs(src, &[0])["o0"], 0b000);
+}

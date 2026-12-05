@@ -31,18 +31,20 @@ fn bundled_designs_agree_with_their_netlists_on_random_sequences() {
 #[test]
 fn random_modules_agree_with_their_netlists() {
     quiet_panics();
-    let r = design_campaign(SEED, 1000, Features::ALL, None);
+    // CI's oracle campaign (fuzz.yml) and long local campaigns run more.
+    let r = design_campaign(SEED, 500, Features::ALL, None);
     println!("{:?}", r.stats);
     if let Some(f) = r.failure {
         panic!("[{}] {}\n{}", f.class, f.reason, f.minimal.module.render(Parens::Minimal));
     }
-    assert_eq!(r.stats.cases, 1000);
+    assert_eq!(r.stats.cases, 500);
 }
 
 /// The fuzzer is not vacuous: on single-gate mutants of the traffic light
 /// (where the exhaustive check says which mutants change the function), it
 /// raises no false alarm, catches nearly every real fault, and shrinks what
-/// it catches to a few cycles.
+/// it catches to a few cycles (checked on every fourth mutant: shrinking
+/// is most of the cost).
 #[test]
 fn wrong_gates_are_caught_and_shrunk() {
     quiet_panics();
@@ -50,20 +52,24 @@ fn wrong_gates_are_caught_and_shrunk() {
     let m = parse(src).unwrap();
     let n = synthesize(&m).unwrap();
     let all = mutations(&n);
-    let (mut real, mut caught, mut longest) = (0, 0, 0);
-    for mu in all.iter().step_by(all.len() / 60) {
+    let (mut real, mut caught, mut shrunk, mut longest) = (0, 0, 0, 0);
+    for (k, mu) in all.iter().step_by(all.len() / 60).enumerate() {
         let mn = apply(&n, *mu);
         let eq = check(&m, &mn, 0).unwrap();
         assert!(eq.exhaustive);
-        let r = stimulus_campaign(&m, &mn, SEED, 64, StimOpts::default());
+        let shrink = k % 4 == 0;
+        let r = stimulus_campaign(&m, &mn, SEED, 64, StimOpts { shrink, ..StimOpts::default() });
         if let Some(f) = &r.failure {
             assert!(eq.mismatch.is_some(), "{mu}: a false alarm on an equivalent netlist: {}", f.reason);
             caught += 1;
-            longest = longest.max(f.minimal.cycles.len());
+            if shrink {
+                shrunk += 1;
+                longest = longest.max(f.minimal.cycles.len());
+            }
         }
         real += eq.mismatch.is_some() as usize;
     }
-    println!("{caught} of {real} function-changing mutants caught; longest shrunk trace {longest} cycles");
+    println!("{caught} of {real} function-changing mutants caught; longest of {shrunk} shrunk traces {longest} cycles");
     assert!(real >= 40 && caught * 100 >= real * 90, "{caught} of {real}");
-    assert!(longest <= 32);
+    assert!(shrunk >= 10 && longest <= 32, "{shrunk} shrunk, longest {longest}");
 }

@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Tests of perf.py's gate, plan and publish logic; CI runs them in the plan
+job. Each test runs perf.py from a copy in a temporary git repository, with
+records made from the real baseline, so nothing here builds or measures."""
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CELLS = ["INV", "NAND2", "NOR2", "XOR2", "FA", "DFF"]
+FLOW = ["parse", "synth", "equiv", "simulate", "activity", "sta", "power"]
+ENV = {"rustc": "rustc 1.100.1", "glibc": "glibc 2.39", "image": "ubuntu24 1", "cpu": "test cpu", "cpus": 4, "valgrind": "valgrind-3.22.0"}
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                          cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class Perf(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="perf-test-"))
+        self.repo = self.tmp / "repo"
+        write(self.repo / "perf/perf.py", (HERE / "perf.py").read_text())
+        write(self.repo / "perf/mini8-qor.json", (HERE / "mini8-qor.json").read_text())
+        write(self.repo / "fluid/Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+        write(self.repo / "fluid/crates/chip/Cargo.toml", '[package]\nname = "chip"\n[dependencies]\nsemiconductor = { path = "../semiconductor" }\n')
+        write(self.repo / "fluid/crates/semiconductor/Cargo.toml", '[package]\nname = "semiconductor"\n[dependencies]\nrayon = "1"\n')
+        write(self.repo / "fluid/crates/cad/Cargo.toml", '[package]\nname = "cad"\n')
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "base")
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        self.baseline = json.loads((self.repo / "perf/mini8-qor.json").read_text())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def record(self, sha, qor=None, scale=1.0, harness="h1", cells=CELLS):
+        ins = {f"characterise.{k}": 1_000_000_000 for k in cells}
+        ins.update({k: 100_000_000 for k in FLOW})
+        ins = {k: round(v * scale) for k, v in ins.items()}
+        ins["characterise"] = sum(ins[f"characterise.{k}"] for k in cells)
+        ins["total"] = ins["characterise"] + sum(ins[k] for k in FLOW)
+        return {"schema": 1, "sha": sha, "short": sha[:7], "date": "2026-12-05T12:00:00+00:00", "subject": "test",
+                "qor": dict(qor or self.baseline["qor"]), "deterministic": True, "instructions": ins,
+                "seconds": {k: [0.1, 0.1, 0.1] for k in [*FLOW[:5], "characterise.v120_t300", "sta.v120_t300", "power.v120_t300"]},
+                "env": ENV, "harness": "current", "harness_sha256": harness, "cells": cells, "run": "https://example.invalid/run/1"}
+
+    def gate(self, base, head, accept=False):
+        d = self.tmp / "in"
+        write(d / "base.json", json.dumps(base))
+        write(d / "head.json", json.dumps(head))
+        out, summ = self.tmp / "out/nested/proposed-baseline.json", self.tmp / "summary.md"
+        summ.write_text("")
+        cmd = [sys.executable, str(self.repo / "perf/perf.py"), "gate", "--base", self.base,
+               "--base-record", str(d / "base.json"), "--head-record", str(d / "head.json"), "--proposed", str(out)]
+        r = subprocess.run(cmd + (["--accept"] if accept else []), capture_output=True, text=True,
+                           env={**os.environ, "GITHUB_STEP_SUMMARY": str(summ)})
+        self.assertNotIn("Traceback", r.stderr, r.stderr)
+        return r.returncode, summ.read_text(), out
+
+    def changed(self, **kv):
+        return {**self.baseline["qor"], **kv}
+
+    # ------------------------------------------------------------ gate: QoR
+
+    def test_qor_change_fails_with_diff_and_proposal(self):
+        qor = self.changed(**{"v120_t300.over_table": 0, "v120_t300.sta_path_ps": 2396.2})
+        code, md, proposed = self.gate(self.record(self.base), self.record("b" * 40, qor))
+        self.assertEqual(code, 1)
+        self.assertIn("**FAIL**", md)
+        self.assertIn("| `v120_t300.over_table` | 55 | 0 |", md)
+        p = json.loads(proposed.read_text())
+        self.assertEqual(p["qor"], qor)
+        self.assertTrue(p["reason"].startswith("EDIT"))
+        self.assertNotIn("The base differs", md)
+
+    def test_environment_drift_is_named(self):
+        path = self.baseline["qor"]["v120_t300.sta_path_ps"]
+        qor = self.changed(**{"v120_t300.sta_path_ps": math.nextafter(path, math.inf)})  # one ulp
+        code, md, _ = self.gate(self.record(self.base, qor), self.record("b" * 40, qor))
+        self.assertEqual(code, 1)
+        self.assertIn("the runner's environment changed the numbers, not this PR", md)
+        self.assertIn("### The base differs from its baseline too", md)
+
+    def test_baseline_update_with_reason_passes(self):
+        qor = self.changed(**{"v120_t300.over_table": 0})
+        write(self.repo / "perf/mini8-qor.json", json.dumps({**self.baseline, "reason": "Wider load tables", "qor": qor}))
+        code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, qor))
+        self.assertEqual(code, 0, md)
+        self.assertIn("note: intentional QoR change, baseline updated: Wider load tables", md)
+        self.assertIn("### Baseline updated in this PR", md)
+
+    def test_baseline_update_with_placeholder_reason_fails(self):
+        qor = self.changed(**{"v120_t300.over_table": 0})
+        write(self.repo / "perf/mini8-qor.json", json.dumps({**self.baseline, "reason": "EDIT: why", "qor": qor}))
+        code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, qor))
+        self.assertEqual(code, 1)
+        self.assertIn("changed without a new `reason`", md)
+
+    # ------------------------------------------------------------ gate: instructions
+
+    def test_instruction_threshold(self):
+        self.assertEqual(self.gate(self.record(self.base), self.record("b" * 40, scale=1.0099))[0], 0)
+        code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, scale=1.0101))
+        self.assertEqual(code, 1)
+        self.assertIn("**regression**", md)
+        code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, scale=1.0101), accept=True)
+        self.assertEqual(code, 0)
+        self.assertIn("accepted by the `perf-regression-accepted` label", md)
+
+    def test_different_harnesses_are_not_compared(self):
+        code, md, _ = self.gate(self.record(self.base, harness="h1"), self.record("b" * 40, scale=1.05, harness="h2"))
+        self.assertEqual(code, 0, md)
+        self.assertIn("measured with different harnesses", md)
+        self.assertNotIn("**regression**", md)
+
+    def test_new_cell_is_shown_and_total_gated(self):
+        code, md, _ = self.gate(self.record(self.base), self.record("b" * 40, cells=CELLS + ["BUF"]))
+        self.assertIn("| characterise.BUF | — |", md)
+        self.assertEqual(code, 1)  # the new cell's work raises the total
+        self.assertIn("total +", md)
+
+    # ------------------------------------------------------------ plan
+
+    def plan_for(self, path):
+        write(self.repo / path, "changed\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "change")
+        head = git(self.repo, "rev-parse", "HEAD")
+        r = subprocess.run([sys.executable, str(self.repo / "perf/perf.py"), "plan"], capture_output=True, text=True, check=True,
+                           env={**os.environ, "EVENT": "pull_request", "GITHUB_SHA": head})
+        return dict(line.split("=", 1) for line in r.stdout.splitlines())
+
+    def test_plan_skips_unrelated_changes(self):
+        out = self.plan_for("web/index.html")
+        self.assertEqual((out.get("skip"), out["groups"], out["base"]), ("true", "[]", self.base))
+
+    def test_plan_skips_unrelated_crates(self):
+        self.assertEqual(self.plan_for("fluid/crates/cad/src/lib.rs").get("skip"), "true")
+
+    def test_plan_measures_dependency_changes(self):
+        out = self.plan_for("fluid/crates/semiconductor/src/lib.rs")
+        self.assertNotIn("skip", out)
+        self.assertEqual(json.loads(out["groups"])[0]["revs"][0], self.base)
+
+    # ------------------------------------------------------------ publish
+
+    def test_publish_orders_by_commit_time_and_marks_steps(self):
+        recs = self.tmp / "records"
+        new = self.record("c" * 40, self.changed(**{"v120_t300.over_table": 0}))
+        new.update(date="2026-12-06T10:00:00-08:00", baseline={"reason": "Wider load tables", "matches": True})
+        old = self.record("a" * 40)
+        old.update(date="2026-12-06T09:00:00-08:00", baseline={"reason": "Initial", "matches": True})
+        write(recs / "c00/r0.json", json.dumps(new))  # newest first, as a backfill arrives
+        write(recs / "c01/r0.json", json.dumps(old))
+        data = self.tmp / "data"
+        r = subprocess.run([sys.executable, str(self.repo / "perf/perf.py"), "publish", "--records", str(recs), "--data", str(data)],
+                           capture_output=True, text=True, env={**os.environ, "GITHUB_STEP_SUMMARY": os.devnull})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        shas = [json.loads(l)["sha"][0] for l in (data / "mini8.jsonl").read_text().splitlines()]
+        self.assertEqual(shas, ["a", "c"])
+        self.assertIn("QoR step at `ccccccc` (1 metrics): baseline updated: Wider load tables.", r.stdout)
+        page = (data / "index.html").read_text()
+        self.assertEqual(page.count("<script>"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

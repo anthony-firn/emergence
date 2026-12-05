@@ -8,8 +8,12 @@
 //!   libraries are characterised here, not read from a cache.
 //! * `flow`: every stage but characterisation, at the nominal corner, with
 //!   the library read from `FLUID_CACHE` (an `all` run fills it).
-//! * `cell:KIND` (`INV`, `NAND2`, `NOR2`, `XOR2`, `FA`, `DFF`): characterise
-//!   one cell at the nominal corner, as `chip::library::at` does.
+//! * `cell:KIND`: characterise one cell at the nominal corner, as
+//!   `chip::library::at` does, and print a checksum of its delay tables.
+//! * `cells`: the library's cells (`CellKind::ALL` and `DFF`).
+//!
+//! `all` also prints the cells and the checksums of the nominal library it
+//! built, so CI can check that `cell:` still builds what the library builds.
 //!
 //! QoR is deterministic: the same source gives the same bits, so CI compares
 //! it exactly with a checked-in baseline. CI gates tool performance on the
@@ -27,8 +31,9 @@ use chip::power::{self, Power};
 use chip::rtl::{self, Dir, Module};
 use chip::sta::{self, Constraints, Timing};
 use chip::synth::{self, Netlist};
-use semiconductor::gates::{self as cells, CellKind, DeviceModel, Ekv};
-use semiconductor::seq;
+use semiconductor::gates::{self as cells, CellKind, CellTiming, DeviceModel, Ekv};
+use semiconductor::seq::{self, FlopTiming};
+use semiconductor::timing::TimingTable;
 use serde_json::{json, Map, Value};
 
 /// Supply × temperature corners: the low and high ends of the grid
@@ -109,8 +114,26 @@ fn perf_stage_characterise(corner: Corner) -> Arc<CellLib> {
     library::at(corner).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The cells `chip::library::at` characterises: the combinational kinds and
+/// the flip-flop.
+fn library_cells() -> Vec<&'static str> {
+    CellKind::ALL.iter().map(|k| k.name()).chain(["DFF"]).collect()
+}
+
+fn table_sum(t: &TimingTable) -> f64 {
+    t.delay.iter().flatten().sum()
+}
+
+fn comb_checksum(ct: &CellTiming) -> f64 {
+    ct.outs.iter().flatten().map(|pin| table_sum(&pin.rise) + table_sum(&pin.fall)).sum()
+}
+
+fn dff_checksum(ff: &FlopTiming) -> f64 {
+    table_sum(&ff.clk_q_rise) + table_sum(&ff.clk_q_fall) + ff.setup_rise + ff.hold_rise
+}
+
 /// One cell of the library at `corner`, built as `chip::library::at` builds
-/// it (keep the two in step). Returns a checksum of its delay tables.
+/// it; CI compares the checksum with the library's (`all` prints those).
 #[no_mangle]
 #[inline(never)]
 fn perf_stage_characterise_cell(kind: &str, corner: Corner) -> f64 {
@@ -118,15 +141,13 @@ fn perf_stage_characterise_cell(kind: &str, corner: Corner) -> f64 {
     let p = Ekv::p().at(corner.temp, corner.vdd).unwrap();
     let mut model = DeviceModel::new(&n, &p);
     model.vdd = corner.vdd;
-    let sum = |t: &semiconductor::timing::TimingTable| t.delay.iter().flatten().sum::<f64>();
     if kind == "DFF" {
-        let ff = seq::characterise(&model, &CLOCK_SLEWS, &LOADS);
-        return sum(&ff.clk_q_rise) + sum(&ff.clk_q_fall) + ff.setup_rise + ff.hold_rise;
+        return dff_checksum(&seq::characterise(&model, &CLOCK_SLEWS, &LOADS));
     }
     let kind = *CellKind::ALL.iter().find(|k| k.name() == kind).unwrap_or_else(|| panic!("no cell {kind}"));
     let mut ct = cells::characterise(&model, kind, &SLEWS, &LOADS);
     cells::set_certificates(&model, &mut ct, &HELD);
-    ct.outs.iter().flatten().map(|pin| sum(&pin.rise) + sum(&pin.fall)).sum()
+    comb_checksum(&ct)
 }
 
 #[no_mangle]
@@ -180,8 +201,12 @@ fn timed<T>(seconds: &mut Map<String, Value>, stage: &str, f: impl FnOnce() -> T
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(path), Some(mhz), Some(mode)) = (args.first(), args.get(1), args.get(2)) else {
-        panic!("usage: perf design.v MHz all|flow|cell:KIND")
+        panic!("usage: perf design.v MHz all|flow|cell:KIND|cells")
     };
+    if mode == "cells" {
+        println!("{}", json!({ "cells": library_cells() }));
+        return;
+    }
     let mhz: f64 = mhz.parse().expect("MHz");
     let cache = std::env::var_os("FLUID_CACHE").expect("set FLUID_CACHE");
     let cached = std::fs::read_dir(&cache).map(|mut d| d.next().is_some()).unwrap_or(false);
@@ -196,7 +221,7 @@ fn main() {
         "flow" if cached => &CORNERS[1..2],
         "all" => panic!("FLUID_CACHE {cache:?} is not empty: libraries would be read, not characterised"),
         "flow" => panic!("FLUID_CACHE {cache:?} is empty: run `all` with it first"),
-        _ => panic!("mode must be all, flow or cell:KIND, not `{mode}`"),
+        _ => panic!("mode must be all, flow, cell:KIND or cells, not `{mode}`"),
     };
     let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut s = Map::new();
@@ -205,7 +230,7 @@ fn main() {
     let m = timed(&mut s, "parse", || perf_stage_parse(&src));
     let n = timed(&mut s, "synth", || perf_stage_synth(&m));
     let cells = n.cells();
-    for kind in ["INV", "NAND2", "NOR2", "XOR2", "FA", "DFF"] {
+    for kind in library_cells() {
         q.insert(format!("cells.{kind}"), json!(cells.get(kind).copied().unwrap_or(0)));
     }
     q.insert("cells.total".into(), json!(cells.values().sum::<usize>()));
@@ -225,8 +250,15 @@ fn main() {
 
     let a = timed(&mut s, "activity", || perf_stage_activity(&n));
     let c = Constraints { period: 1e-6 / mhz, input_delay: 100e-12, wire_cap: 1e-15, ..Default::default() };
+    let mut checksums = Map::new();
     for (name, corner) in corners {
         let lib = if cached { library::at(*corner).unwrap() } else { timed(&mut s, &format!("characterise.{name}"), || perf_stage_characterise(*corner)) };
+        if *name == CORNERS[1].0 {
+            for k in CellKind::ALL {
+                checksums.insert(k.name().into(), json!(comb_checksum(lib.comb.cell(k))));
+            }
+            checksums.insert("DFF".into(), json!(dff_checksum(&lib.dff)));
+        }
         let t = timed(&mut s, &format!("sta.{name}"), || perf_stage_sta(&n, &lib, &c));
         let p = timed(&mut s, &format!("power.{name}"), || perf_stage_power(&n, &lib, &c, &a));
         // What chip::sta reports, not a signed-off fmax: lookups beyond a
@@ -246,6 +278,6 @@ fn main() {
         q.insert(format!("{name}.leakage_uw"), json!(p.leakage * 1e6));
         q.insert(format!("{name}.total_mw"), json!(p.total * 1e3));
     }
-    let out = json!({ "design": n.name, "clock_mhz": mhz, "qor": q, "seconds": s });
+    let out = json!({ "design": n.name, "clock_mhz": mhz, "qor": q, "seconds": s, "cells": library_cells(), "cell_checksums": checksums });
     println!("{out}");
 }

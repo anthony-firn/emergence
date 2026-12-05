@@ -12,6 +12,7 @@ How and why: analysis/chip_perf.md.
   noise     summarise A/A runs, which set the instruction threshold
 """
 import argparse
+import hashlib
 import html
 import json
 import math
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
@@ -42,10 +44,36 @@ WALL_NOTICE_PCT = 3.0
 CORNERS = {"v108_t425": "1.08 V, 425 K", "v120_t300": "1.20 V, 300 K", "v132_t250": "1.32 V, 250 K"}
 NOMINAL = "v120_t300"
 # Instruction counts (callgrind, nominal corner): the flow's stages, in one
-# process, and characterisation, one process per cell. Gated keys in order.
+# process, and characterisation, one process per cell. The cells come from the
+# harness (the library's `CellKind::ALL` and the flip-flop).
 FLOW = ["parse", "synth", "equiv", "simulate", "activity", "sta", "power"]
-CELLS = ["INV", "NAND2", "NOR2", "XOR2", "FA", "DFF"]
-GATED = ["total", *[f"characterise.{k}" for k in CELLS], *FLOW]
+LONG_POLES = ("FA", "DFF")  # counted first when present; affects order only
+# A pull request is measured only if it changes one of these, or a file of a
+# crate the chip crate depends on (found from the Cargo manifests).
+WATCHED = ["fluid/Cargo.toml", "fluid/Cargo.lock", "fluid/.cargo/", "fluid/rust-toolchain", "rust-toolchain",
+           "fluid/projects/mini-cpu/", "perf/", ".github/workflows/perf.yml"]
+# Environment that can change QoR bits (CPU type has not: analysis/chip_perf.md).
+QOR_ENV = ("rustc", "glibc", "image")
+
+
+def cells_of(rec):
+    """The cells a record counted, in the harness's order."""
+    return rec.get("cells") or sorted(k.split(".", 1)[1] for k in rec.get("instructions", {}) if k.startswith("characterise."))
+
+
+def gated(rec):
+    """Instruction rows gated per pull request; `characterise` (their sum) is shown."""
+    return ["total", *[f"characterise.{k}" for k in cells_of(rec)], *FLOW]
+
+
+def rows(*recs):
+    """Instruction rows for a table or chart, in order, over several records."""
+    out = {}
+    for r in recs:
+        g = gated(r)
+        for k in [g[0], "characterise", *g[1:]]:
+            out.setdefault(k, None)
+    return list(out)
 
 
 def git(*args, cwd=ROOT):
@@ -80,13 +108,46 @@ def cmd_plan(a):
                                  cwd=ROOT, capture_output=True).returncode == 2
         back = int(os.environ.get("BOOTSTRAP_BACKFILL") or 0) if missing else 0
     if event == "pull_request":
-        groups = [{"id": "pr", "revs": [os.environ["BASE"], head], "repeats": 3}]
+        # The merge commit's first parent is the base the PR is merged onto.
+        base = git("rev-parse", f"{head}^1")
+        print(f"base={base}")
+        changed = git("diff", "--name-only", base, head).splitlines()
+        watched = WATCHED + sorted(chip_crates())
+        hits = [f for f in changed if any(f == w or (w.endswith("/") and f.startswith(w)) for w in watched)]
+        if not hits:
+            print("skip=true")
+            print("groups=[]")
+            return
+        groups = [{"id": "pr", "revs": [base, head], "repeats": 3}]
     elif aa:
         groups = [{"id": f"aa{i}", "revs": [head, head], "repeats": 5} for i in range(aa)]
     else:
         revs = git("rev-list", "--first-parent", f"--max-count={back + 1}", head).split()
         groups = [{"id": f"c{i:02d}", "revs": [r], "repeats": 5 if i == 0 else 3} for i, r in enumerate(revs)]
     print("groups=" + json.dumps(groups))
+
+
+def chip_crates():
+    """Directories (with a trailing /) of the chip crate and every local crate
+    it depends on, from the Cargo manifests."""
+    fluid = ROOT / "fluid"
+    ws = tomllib.loads((fluid / "Cargo.toml").read_text()).get("workspace", {}).get("dependencies", {})
+    seen, todo = set(), [fluid / "crates/chip"]
+    while todo:
+        d = todo.pop().resolve()
+        if d in seen:
+            continue
+        seen.add(d)
+        m = tomllib.loads((d / "Cargo.toml").read_text())
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for name, spec in m.get(section, {}).items():
+                if isinstance(spec, dict) and spec.get("workspace"):
+                    spec, base = ws.get(name, {}), fluid
+                else:
+                    base = d
+                if isinstance(spec, dict) and "path" in spec:
+                    todo.append(base / spec["path"])
+    return {str(d.relative_to(ROOT)) + "/" for d in seen}
 
 
 # ---------------------------------------------------------------- build
@@ -115,7 +176,9 @@ def cmd_build(a):
             r = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "chip", "--example", "perf"],
                                cwd=src / "fluid", env={**os.environ, "CARGO_TARGET_DIR": str(work / "target")})
             if r.returncode == 0:
-                info["harness"] = "own" if text == own else "current"
+                info["harness"] = "current" if text == current else "own"
+                # The instrument: the harness built and the script measuring.
+                info["harness_sha256"] = hashlib.sha256(text + b"\0" + Path(__file__).read_bytes()).hexdigest()[:16]
                 info["bin"] = str(work / f"perf-{sha[:12]}")
                 shutil.copy2(work / "target/release/examples/perf", info["bin"])
                 break
@@ -194,11 +257,15 @@ def timed_run(slot, cache=None):
 
 def count_units(slots, work):
     """Instruction counts under callgrind: per slot, the flow's stages in one
-    run and each cell's characterisation in its own, every run in parallel
-    (counts do not depend on load), longest first."""
-    heavy = [k for k in ("FA", "DFF") if k in CELLS]  # the long poles start first
-    order = [*[f"cell:{k}" for k in heavy], "flow", *[f"cell:{k}" for k in CELLS if k not in heavy]]
-    units = [(i, mode) for mode in order for i in slots]
+    run and each of its harness's cells in its own, every run in parallel
+    (counts do not depend on load), longest first. Each cell's checksum must
+    match the library the slot's timed run built: the harness's per-cell
+    recipe has to stay what `chip::library::at` does."""
+    order = {}
+    for i, s in slots.items():
+        heavy = [k for k in LONG_POLES if k in s["cells"]]
+        order[i] = [*[f"cell:{k}" for k in heavy], "flow", *[f"cell:{k}" for k in s["cells"] if k not in heavy]]
+    units = [(i, o[n]) for n in range(max(map(len, order.values()))) for i, o in order.items() if n < len(o)]
     running, results = [], {i: {"qor": {}, "counts": {}} for i in slots}
     while units or running:
         while units and len(running) < int(os.environ.get("PERF_JOBS") or os.cpu_count() or 2):
@@ -223,14 +290,19 @@ def count_units(slots, work):
             results[i]["qor"] = json.loads(stdout)["qor"]
             results[i]["counts"].update(counts)
         else:
-            results[i]["counts"][f"characterise.{mode[5:]}"] = counts["characterise_cell"]
+            kind = mode[5:]
+            want, got = slots[i]["checksums"].get(kind), json.loads(stdout)["checksum"]
+            if want is not None and not math.isclose(got, want, rel_tol=1e-9):
+                sys.exit(f"cell:{kind} built tables that differ from the library's ({got!r} vs {want!r}): "
+                         f"bring perf_stage_characterise_cell in {HARNESS} in step with chip::library::at")
+            results[i]["counts"][f"characterise.{kind}"] = counts["characterise_cell"]
         print(f"  slot {i} {mode}: {sum(counts.values()):,} instructions", flush=True)
-    for r in results.values():
+    for i, r in results.items():
         c = r["counts"]
-        missing = [k for k in GATED[1:] if k not in c]
+        missing = [k for k in [*[f"characterise.{k}" for k in slots[i]["cells"]], *FLOW] if k not in c]
         if missing:
             sys.exit(f"no counts for {missing}")
-        c["characterise"] = sum(c[f"characterise.{k}"] for k in CELLS)
+        c["characterise"] = sum(c[f"characterise.{k}"] for k in slots[i]["cells"])
         c["total"] = sum(c[k] for k in FLOW) + c["characterise"]
     return results
 
@@ -277,6 +349,9 @@ def cmd_measure(a):
     for i, s in live.items():
         s["cache"] = Path(tempfile.mkdtemp(prefix="perf-lib-"))
         runs[i] = [timed_run(s, s["cache"])]
+        if not runs[i][0].get("cells"):
+            sys.exit(f"the harness at {s['sha'][:12]} does not report its cells")
+        s["cells"], s["checksums"] = runs[i][0]["cells"], runs[i][0].get("cell_checksums", {})
     counted = count_units(live, work)
     for s in live.values():
         shutil.rmtree(s["cache"], ignore_errors=True)
@@ -295,6 +370,8 @@ def cmd_measure(a):
             qors = [r["qor"] for r in runs[i]]
             rec.update({
                 "harness": s["harness"],
+                "harness_sha256": s["harness_sha256"],
+                "cells": s["cells"],
                 "qor": qors[0],
                 # Every timed run gave the same QoR, and the run under valgrind the
                 # same design-level QoR (its corner numbers use the disk-cached
@@ -354,6 +431,11 @@ def diff_table(rows, left, right):
 
 # ---------------------------------------------------------------- gate
 
+def env_changes(old, new):
+    """Differences in the environment that can move QoR bits."""
+    return {k: (old.get(k), new.get(k)) for k in QOR_ENV if old.get(k) and old.get(k) != new.get(k)}
+
+
 def cmd_gate(a):
     base, head = load(a.base_record), load(a.head_record)
     baseline = load(ROOT / BASELINE)
@@ -371,18 +453,36 @@ def cmd_gate(a):
     if not head["deterministic"]:
         failures.append("QoR differed between runs of the same build: the flow is not deterministic")
     diff = qor_diff(baseline["qor"], head["qor"])
+    # The base measured on this runner against the baseline at the base: if it
+    # differs too, the runner's environment moved the numbers, not this PR.
+    drift = []
+    if "error" not in base and base_baseline is not None:
+        drift = qor_diff(base_baseline["qor"], base["qor"])
     if diff:
-        failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s)")
-        proposed = {**baseline, "reason": "EDIT: why these numbers changed", "measured_at": head["sha"], "env": head["env"], "qor": head["qor"]}
+        if drift and base["qor"] == head["qor"]:
+            failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s), and the base differs the same way: "
+                            "the runner's environment changed the numbers, not this PR")
+        else:
+            failures.append(f"QoR differs from `{BASELINE}` in {len(diff)} metric(s)")
+        proposed = {**baseline, "reason": "EDIT: why these numbers changed", "measured_in": head.get("run"),
+                    "env": head["env"], "qor": head["qor"]}
+        proposed.pop("measured_at", None)
+        Path(a.proposed).parent.mkdir(parents=True, exist_ok=True)
         Path(a.proposed).write_text(json.dumps(proposed, indent=1, sort_keys=True) + "\n")
         md += ["### QoR differs from the baseline", "",
                f"Any change fails until `{BASELINE}` is updated in this PR with a new `reason`. "
-               f"The artifact `{Path(a.proposed).name}` holds the new numbers; copy it over the baseline and write the reason.", "",
+               f"The artifact `gate-pr` holds `{Path(a.proposed).name}` with the new numbers; copy it over the baseline and write the reason.", "",
                diff_table(diff, "baseline", "this PR"), ""]
-        changed_env = {k: (baseline["env"][k], head["env"][k]) for k in ("rustc", "glibc", "image", "cpu")
-                       if baseline.get("env", {}).get(k, head["env"][k]) != head["env"][k]}
+        changed_env = env_changes(baseline.get("env", {}), head["env"])
         if changed_env:
-            md += ["The environment also differs from the baseline's: " + "; ".join(f"{k} `{o}` → `{n}`" for k, (o, n) in changed_env.items()) + ".", ""]
+            md += ["The environment differs from the baseline's: " + "; ".join(f"{k} `{o}` → `{n}`" for k, (o, n) in changed_env.items()) + ".", ""]
+    if drift:
+        same = "the same as this PR's" if base["qor"] == head["qor"] else "not the same as this PR's"
+        md += [f"### The base differs from its baseline too", "",
+               f"Measured on this runner, the base `{base['short']}` differs from `{BASELINE}` at the base in {len(drift)} metric(s) "
+               f"({same}). The code there is unchanged, so the runner's environment (image, glibc, compiler) moved the numbers; "
+               "record the new numbers with a reason that names the environment change.", "",
+               diff_table(drift, "baseline at base", "base on this runner"), ""]
     if base_baseline is not None and base_baseline.get("qor") != baseline["qor"]:
         reason = baseline.get("reason", "").strip()
         if not reason or reason == base_baseline.get("reason", "").strip() or reason.startswith("EDIT"):
@@ -398,14 +498,21 @@ def cmd_gate(a):
     if "error" in base:
         notes.append(f"base not measured ({base['error']}): instruction counts not compared")
     else:
+        same_instrument = base.get("harness_sha256") == head.get("harness_sha256")
+        if not same_instrument:
+            notes.append("base and PR were measured with different harnesses (this PR's does not build at the base, "
+                         "so the base used its own): instruction counts are shown, not compared")
         md += [f"### Instructions (callgrind, one thread, nominal corner; gate +{THRESHOLD_PCT:g} % per row)", "",
                "| stage | base | this PR | change |", "|---|---|---|---|"]
-        worse = []
-        for s in GATED[:1] + ["characterise"] + GATED[1:]:
-            b, h = base["instructions"][s], head["instructions"][s]
+        worse, gated_rows = [], set(gated(base)) & set(gated(head))
+        for s in rows(base, head):
+            b, h = base["instructions"].get(s), head["instructions"].get(s)
+            if b is None or h is None:
+                md.append(f"| {s} | {'—' if b is None else fmt_count(b)} | {'—' if h is None else fmt_count(h)} | only in one |")
+                continue
             change = 100 * (h / b - 1)
             flag = ""
-            if s in GATED and change > THRESHOLD_PCT:
+            if same_instrument and s in gated_rows and change > THRESHOLD_PCT:
                 worse.append(f"{s} {change:+.2f} %")
                 flag = " **regression**"
             md.append(f"| {s} | {fmt_count(b)} | {fmt_count(h)} | {change:+.3f} %{flag} |")
@@ -441,7 +548,7 @@ def cmd_gate(a):
 
 def cmd_baseline(a):
     rec = load(a.record)
-    out = {"design": DESIGN, "clock_mhz": CLOCK_MHZ, "reason": a.reason, "measured_at": rec["sha"], "env": rec["env"], "qor": rec["qor"]}
+    out = {"design": DESIGN, "clock_mhz": CLOCK_MHZ, "reason": a.reason, "measured_in": rec.get("run"), "env": rec["env"], "qor": rec["qor"]}
     (ROOT / BASELINE).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
 
 
@@ -462,7 +569,7 @@ def cmd_noise(a):
            "CPUs: " + "; ".join(sorted({r["env"]["cpu"] for g in pairs for r in g})), "",
            "| stage | instructions | instructions: worst A/A on one runner | instructions: spread across runners | wall time: worst A/A of medians | wall time: worst max/min within a run |",
            "|---|---|---|---|---|---|"]
-    for s in GATED[:1] + ["characterise"] + GATED[1:]:
+    for s in rows(pairs[0][0]):
         within = max(abs(g[1]["instructions"][s] / g[0]["instructions"][s] - 1) for g in pairs)
         firsts = [g[0]["instructions"][s] for g in pairs]
         across = max(firsts) / min(firsts) - 1
@@ -630,7 +737,7 @@ def chart(title, unit, records, series, fmt_v, band=None, integer=False, marks=(
     out.append(f'<line x1="{L}" x2="{W - R}" y1="{H - B}" y2="{H - B}" stroke="var(--axis)" stroke-width="1"/>')
     for i in sorted({0, n - 1, (n - 1) // 2}):
         anchor = "start" if i == 0 and n > 1 else "end" if i == n - 1 and n > 1 else "middle"
-        out.append(f'<text x="{xs[i]:.1f}" y="{H - 6}" text-anchor="{anchor}">{records[i]["short"]}</text>')
+        out.append(f'<text x="{xs[i]:.1f}" y="{H - 6}" text-anchor="{anchor}">{html.escape(records[i]["short"])}</text>')
     if band:
         pts = [(xs[i], b) for i, b in enumerate(band) if b]
         if pts:
@@ -701,26 +808,26 @@ def render_html(records):
     ins = [chart(s.replace("characterise.", "characterise "), "instructions" + (", 1.20 V 300 K" if s[:4] in ("char", "sta", "powe") else ""),
                  records, [("", [get(r, "instructions", s) for r in records])], fmt_count, marks=marks,
               min_span=2 * THRESHOLD_PCT / 100)
-           for s in ["total", "characterise", *GATED[1:]]]
+           for s in rows(*records)]
     walls = []
     for s in ["total", "characterise", "equiv", "activity", "synth", "simulate"]:
         w = [wall(r, s) for r in records]
         walls.append(chart(f"{s}", "seconds, median and range of runs" + (", 3 corners" if s in ("total", "characterise") else ""),
                            records, [("median", [x[0] if x else None for x in w])], lambda v: f"{v:.3g}",
                            band=[(x[1], x[2]) if x else None for x in w], marks=marks))
-    rows = []
+    table_rows = []
     step_text = {i: ("UNREVIEWED: " if kind == "unreviewed" else "") + text for i, kind, text in marks}
     for n, r in reversed(list(enumerate(records))):
         q = r["qor"]
         equiv = f"{q['equiv.points']:,} {'proof' if q['equiv.exhaustive'] else 'sampled'}{'' if q['equiv.ok'] else ' MISMATCH'}"
-        cells = [f'<td class="l"><code>{r["short"]}</code></td><td class="l">{r["date"][:10]}</td>'
+        cells = [f'<td class="l"><code>{html.escape(r["short"])}</code></td><td class="l">{html.escape(r["date"][:10])}</td>'
                  f'<td class="l">{html.escape(r["subject"][:60])}</td>']
-        cells += [f"<td>{cell(r, f'{c}.sta_path_ps', '.2f')}</td>" for c in CORNERS]
-        cells += [f"<td>{v}</td>" for v in (cell(r, f"{NOMINAL}.over_table", ""), cell(r, f"{NOMINAL}.total_mw", ".4f"),
+        cells += [f"<td>{html.escape(cell(r, f'{c}.sta_path_ps', '.2f'))}</td>" for c in CORNERS]
+        cells += [f"<td>{html.escape(str(v))}</td>" for v in (cell(r, f"{NOMINAL}.over_table", ""), cell(r, f"{NOMINAL}.total_mw", ".4f"),
                                             cell(r, "transistors", ","), cell(r, "cells.total", ","), cell(r, "logic_depth", ""),
                                             equiv, fmt_count(r["instructions"]["total"]), f"{wall(r, 'total')[0]:.3g}")]
         cells.append(f'<td class="l">{html.escape(r["env"]["cpu"])}</td><td class="l">{html.escape(step_text.get(n, ""))}</td>')
-        rows.append("<tr>" + "".join(cells) + "</tr>")
+        table_rows.append("<tr>" + "".join(cells) + "</tr>")
     latest = records[-1]
     env = latest["env"]
     return f"""<!DOCTYPE html>
@@ -730,7 +837,7 @@ def render_html(records):
 <h1>mini8 through the chip flow, per commit</h1>
 <p>Every commit to <code>main</code> synthesises <code>{DESIGN}</code> (an 8-bit CPU) to gates, checks the netlist against the RTL,
 characterises the cell library from transistor-level simulation, and runs static timing and power at three supply × temperature
-corners for a {CLOCK_MHZ} MHz clock. {len(records)} commits, latest <code>{latest["short"]}</code> ({latest["date"][:10]}).
+corners for a {CLOCK_MHZ} MHz clock. {len(records)} commits, latest <code>{html.escape(latest["short"])}</code> ({html.escape(latest["date"][:10])}).
 Method and noise: <code>analysis/chip_perf.md</code>.</p>
 <h2>Quality of results</h2>
 <p>Deterministic: the same source and toolchain give the same bits. A pull request that changes any of these numbers fails
@@ -753,8 +860,8 @@ runner hardware differs from run to run.</p>
 <div class="scroll"><table><thead><tr><th class="l">commit</th><th class="l">date</th><th class="l">subject</th>
 {"".join(f"<th>sta path {html.escape(l)} (ps)</th>" for l in CORNERS.values())}<th>nets over table (nom.)</th><th>power nom. (mW)</th><th>transistors</th><th>cells</th>
 <th>depth</th><th>equivalence</th><th>instructions</th><th>wall (s)</th><th class="l">runner CPU</th><th class="l">QoR step</th></tr></thead>
-<tbody>{"".join(rows)}</tbody></table></div>
-<p>Latest environment: {html.escape(env["rustc"])}, {html.escape(env["valgrind"])}, {html.escape(env["glibc"])},
+<tbody>{"".join(table_rows)}</tbody></table></div>
+<p>Latest environment: {html.escape(env["rustc"])}, {html.escape(str(env["valgrind"]))}, {html.escape(env["glibc"])},
 {html.escape(env["image"])}. Data: <code>{DATA_FILE}</code> on this branch, one JSON line per commit.</p>
 </main><script>{PAGE_JS}</script></body></html>
 """
@@ -765,7 +872,7 @@ runner hardware differs from run to run.</p>
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("plan", help="print the matrix (env: EVENT, GITHUB_SHA, BASE, BACKFILL, AA_RUNS)")
+    sub.add_parser("plan", help="print the matrix (env: EVENT, GITHUB_SHA, BACKFILL, AA_RUNS, DATA_BRANCH)")
     s = sub.add_parser("build")
     s.add_argument("--work", required=True)
     s.add_argument("revs", nargs="+")

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,6 +36,9 @@ CLOCK_MHZ = 400
 # Set from A/A runs (`noise`); see analysis/chip_perf.md before changing it.
 THRESHOLD_PCT = 1.0
 ACCEPT_LABEL = "perf-regression-accepted"
+# Not a gate: a note when the PR's whole run is this much slower than its
+# base's on the same runner (A/A: 0.24 %).
+WALL_NOTICE_PCT = 3.0
 CORNERS = {"v108_t425": "1.08 V, 425 K", "v120_t300": "1.20 V, 300 K", "v132_t250": "1.32 V, 250 K"}
 NOMINAL = "v120_t300"
 # Instruction counts (callgrind, nominal corner): the flow's stages, in one
@@ -123,10 +127,12 @@ def cmd_build(a):
 # ---------------------------------------------------------------- measure
 
 def run_env(cache):
-    """A small, fixed environment: the size of the environment and the
-    arguments moves the initial stack, and with it instruction counts
-    (analysis/chip_perf.md). One rayon thread, so counts and times do not
-    depend on scheduling."""
+    """A small, fixed environment and one rayon thread, so counts and times
+    do not depend on the caller or on scheduling. Counts also depend on the
+    lengths of the paths the harness gets (0.09 % in equiv between a relative
+    and an absolute design path, likely through heap layout), so each path
+    has the same length for every commit: work/src-<sha12>, work/perf-<sha12>
+    and tempfile.mkdtemp directories."""
     env = {"PATH": os.environ["PATH"], "FLUID_CACHE": str(cache), "RAYON_NUM_THREADS": "1"}
     if "VALGRIND_LIB" in os.environ:
         env["VALGRIND_LIB"] = os.environ["VALGRIND_LIB"]
@@ -239,18 +245,21 @@ def baseline_at(sha, qor):
 
 def steps(records):
     """For each record after the first whose QoR differs from the one before:
-    (index, intentional, text). Intentional means the commit changed the
-    baseline's reason and matches the new baseline: one reviewed edit."""
+    (index, kind, text). kind "baseline": the commit changed the baseline's
+    reason and matches the new baseline, one reviewed edit; "earlier": before
+    the baseline file existed; "unreviewed": anything else."""
     out = []
     for i in range(1, len(records)):
         prev, r = records[i - 1], records[i]
         if r.get("qor") == prev.get("qor"):
             continue
-        b, pb = r.get("baseline") or {}, prev.get("baseline") or {}
-        if b.get("matches") and b.get("reason") != pb.get("reason"):
-            out.append((i, True, f"baseline updated: {b['reason']}"))
+        b, pb = r.get("baseline"), prev.get("baseline") or {}
+        if b is None:
+            out.append((i, "earlier", "QoR changed before QoR tracking began"))
+        elif b.get("matches") and b.get("reason") != pb.get("reason"):
+            out.append((i, "baseline", f"baseline updated: {b['reason']}"))
         else:
-            out.append((i, False, "QoR changed without a baseline update"))
+            out.append((i, "unreviewed", "QoR changed without a baseline update"))
     return out
 
 
@@ -403,6 +412,10 @@ def cmd_gate(a):
             else:
                 failures.append(f"instructions grew past {THRESHOLD_PCT:g} %: {', '.join(worse)} "
                                 f"(if intended, add the `{ACCEPT_LABEL}` label and say why in the PR)")
+        wb, wh = wall(base, "total")[0], wall(head, "total")[0]
+        if wh / wb - 1 > WALL_NOTICE_PCT / 100:
+            notes.append(f"wall time {100 * (wh / wb - 1):+.1f} % on this runner (not gated; same-runner A/A noise is 0.24 %); "
+                         "instruction counts miss cache and memory effects, so look")
         md += ["### Wall time (not gated: shared runners are noisy)", "",
                f"Median of {len(head['seconds']['parse'])} runs, one thread, all three corners; range in brackets.", "",
                "| stage | base | this PR |", "|---|---|---|"]
@@ -443,7 +456,7 @@ def cmd_noise(a):
     same = all(q == qors[0] for q in qors) and all(r["deterministic"] for g in pairs for r in g)
     md += [f"QoR identical in every run on every runner: **{'yes' if same else 'NO'}**.", "",
            "CPUs: " + "; ".join(sorted({r["env"]["cpu"] for g in pairs for r in g})), "",
-           "| stage | instructions | worst A/A on one runner | spread across runners | wall-time A/A (median) | wall-time spread in a run |",
+           "| stage | instructions | instructions: worst A/A on one runner | instructions: spread across runners | wall time: worst A/A of medians | wall time: worst max/min within a run |",
            "|---|---|---|---|---|---|"]
     for s in GATED[:1] + ["characterise"] + GATED[1:]:
         within = max(abs(g[1]["instructions"][s] / g[0]["instructions"][s] - 1) for g in pairs)
@@ -476,17 +489,17 @@ def cmd_publish(a):
         elif r["sha"] not in have:
             new.append(r)
             have.add(r["sha"])
-    records = old + new
-    if old and any(r["date"] < old[-1]["date"] for r in new):
-        records.sort(key=lambda r: r["date"])  # a backfill: keep commit order
+    # Commit order: backfills arrive newest first or after newer commits.
+    # Stable, so equal times keep their order.
+    records = sorted(old + new, key=lambda r: datetime.fromisoformat(r["date"]).timestamp())
     data.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
     (data_dir / "index.html").write_text(render_html(records))
     md = [f"## Chip performance and QoR on main: {len(new)} new record(s), {len(records)} in all", ""]
     fresh = {r["sha"] for r in new}
-    for i, intentional, text in steps(records):
+    for i, kind, text in steps(records):
         if records[i]["sha"] in fresh:
             changed = len(qor_diff(records[i - 1]["qor"], records[i]["qor"]))
-            md += [f"{'Intentional QoR step' if intentional else '**Warning**: unreviewed QoR change'} at "
+            md += [f"{'**Warning**: unreviewed QoR change' if kind == 'unreviewed' else 'QoR step'} at "
                    f"`{records[i]['short']}` ({changed} metrics): {text}.", ""]
     md += [markdown_table(records[-12:]), "",
            "Instructions: callgrind, one thread, nominal corner. Wall time: median of the timed runs, "
@@ -630,11 +643,11 @@ def chart(title, unit, records, series, fmt_v, band=None, integer=False, marks=(
         if all(abs(ey - o) >= 12 for m, (o, _) in enumerate(ends) if m != k):
             out.append(f'<text x="{W - R + 8}" y="{ey + 4:.1f}" style="fill:var(--ink)">{html.escape(label)}</text>')
     last_label = -1e9
-    for i, intentional, _ in marks:
-        ink = "var(--ink2)" if intentional else "var(--critical)"
+    for i, kind, _ in marks:
+        ink = "var(--critical)" if kind == "unreviewed" else "var(--ink2)"
         out.append(f'<line x1="{xs[i]:.1f}" x2="{xs[i]:.1f}" y1="{T}" y2="{H - B}" stroke="{ink}" stroke-width="1"/>')
         if xs[i] - last_label >= 60:  # labels that would overlap are left to the tooltip
-            out.append(f'<text x="{xs[i] + 3:.1f}" y="{T + 8}" style="fill:{ink}">{"baseline" if intentional else "unreviewed"}</text>')
+            out.append(f'<text x="{xs[i] + 3:.1f}" y="{T + 8}" style="fill:{ink}">{kind}</text>')
             last_label = xs[i]
     out.append(f'<line class="cross" x1="0" x2="0" y1="{T}" y2="{H - B}" stroke="var(--axis)" stroke-width="1" style="display:none"/>')
     out.append("</svg>")
@@ -684,7 +697,7 @@ def render_html(records):
                            records, [("median", [x[0] if x else None for x in w])], lambda v: f"{v:.3g}",
                            band=[(x[1], x[2]) if x else None for x in w], marks=marks))
     rows = []
-    step_text = {i: ("" if ok else "UNREVIEWED: ") + text for i, ok, text in marks}
+    step_text = {i: ("UNREVIEWED: " if kind == "unreviewed" else "") + text for i, kind, text in marks}
     for n, r in reversed(list(enumerate(records))):
         q = r["qor"]
         equiv = f"{q['equiv.points']:,} {'proof' if q['equiv.exhaustive'] else 'sampled'}{'' if q['equiv.ok'] else ' MISMATCH'}"
@@ -713,7 +726,8 @@ until it updates <code>{BASELINE}</code> with a reason. The critical path is wha
 signed-off clock: where a net's load lies beyond its driving cell's characterised table, the lookup is clamped and the path
 can be underestimated (the count is charted). Treat it as the engine's output, tracked for change, not as the chip's speed.
 A vertical rule marks a commit whose QoR changed: grey <b>baseline</b> is an intended change made with a reviewed edit of the
-baseline file (its reason is in the tooltip and the table); red <b>unreviewed</b> is a change without one.</p>
+baseline file (its reason is in the tooltip and the table); red <b>unreviewed</b> is a change without one; grey <b>earlier</b>
+is a change from before the baseline file existed.</p>
 <div class="grid">{"".join(qor)}</div>
 <h2>Tool performance: instructions</h2>
 <p>Instructions executed by each stage, counted by callgrind on one thread (the library is characterised at the nominal corner only).

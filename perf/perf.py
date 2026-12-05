@@ -39,7 +39,7 @@ CLOCK_MHZ = 400
 THRESHOLD_PCT = 1.0
 ACCEPT_LABEL = "perf-regression-accepted"
 # Not a gate: a note when the PR's whole run is this much slower than its
-# base's on the same runner (A/A: 0.24 %).
+# base's on the same runner (A/A: under 0.5 %).
 WALL_NOTICE_PCT = 3.0
 CORNERS = {"v108_t425": "1.08 V, 425 K", "v120_t300": "1.20 V, 300 K", "v132_t250": "1.32 V, 250 K"}
 NOMINAL = "v120_t300"
@@ -525,7 +525,7 @@ def cmd_gate(a):
                                 f"(if intended, add the `{ACCEPT_LABEL}` label and say why in the PR)")
         wb, wh = wall(base, "total")[0], wall(head, "total")[0]
         if wh / wb - 1 > WALL_NOTICE_PCT / 100:
-            notes.append(f"wall time {100 * (wh / wb - 1):+.1f} % on this runner (not gated; same-runner A/A noise is 0.24 %); "
+            notes.append(f"wall time {100 * (wh / wb - 1):+.1f} % on this runner (not gated; same-runner A/A noise is under 0.5 %); "
                          "instruction counts miss cache and memory effects, so look")
         md += ["### Wall time (not gated: shared runners are noisy)", "",
                f"Median of {len(head['seconds']['parse'])} runs, one thread, all three corners; range in brackets.", "",

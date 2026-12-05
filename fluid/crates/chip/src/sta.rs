@@ -9,6 +9,12 @@
 //! both output edges). Delays and slews come from the NLDM tables at each
 //! stage's own input slew and load, late for setup and early for hold.
 //!
+//! Where several arcs reach a net, the late slew is by default the slew of
+//! the latest arrival. `Constraints::worst_slew` carries the slowest slew of
+//! any arc instead, as OpenSTA and other graph-based tools do: conservative,
+//! whereas the default can miss an earlier arrival whose slower edge arrives
+//! later at the next stage (`analysis/external-checks.md` §3).
+//!
 //! The certificate on the critical path adds, stage by stage, the table's
 //! held-out interpolation error times its delay (`semiconductor::timing`).
 //! It covers interpolation of the characterisation, not the lumped
@@ -40,6 +46,9 @@ pub struct Constraints {
     pub output_load: f64,
     /// Wire capacitance per fan-out connection (F).
     pub wire_cap: f64,
+    /// Setup paths carry the slowest slew of any arc into a net, not the
+    /// latest arrival's.
+    pub worst_slew: bool,
 }
 
 impl Default for Constraints {
@@ -52,6 +61,7 @@ impl Default for Constraints {
             output_delay: 0.0,
             output_load: 5e-15,
             wire_cap: 0.5e-15,
+            worst_slew: false,
         }
     }
 }
@@ -169,9 +179,14 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
                         if src.late[ie].is_finite() {
                             let (d, s) = tab.interp(src.slew_late[ie], load[out]);
                             let t = src.late[ie] + d;
+                            if c.worst_slew {
+                                a.slew_late[edge] = a.slew_late[edge].max(s);
+                            }
                             if t > a.late[edge] {
                                 a.late[edge] = t;
-                                a.slew_late[edge] = s;
+                                if !c.worst_slew {
+                                    a.slew_late[edge] = s;
+                                }
                                 a.cert[edge] = src.cert[ie] + tab.cert_error * d;
                                 a.from[edge] = Some((ii, p, ie));
                             }

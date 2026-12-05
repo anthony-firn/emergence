@@ -1,0 +1,11 @@
+netlist,reset_cycles,power_up_state,cycles_traced,result,port_sequence_ok
+rtl,1,x,120,identical to RTL,True
+emergence,1,x,,x on outputs after reset,
+yosys_abc_emergence_cells,1,x,120,identical to RTL,True
+yosys_abc_ihp_sg13g2,1,x,120,identical to RTL,True
+rtl,2,x,119,identical to RTL,True
+emergence,2,x,119,identical to RTL,True
+yosys_abc_emergence_cells,2,x,119,identical to RTL,True
+yosys_abc_ihp_sg13g2,2,x,119,identical to RTL,True
+emergence,1,random binary,120,identical to RTL,True
+yosys_abc_emergence_cells,1,random binary,120,identical to RTL,True

@@ -20,8 +20,13 @@ fn main() {
     for (arcs, o) in ["cell arcs", "clock-to-Q"].iter().zip(&t.outside) {
         println!("lookups outside the tables, {arcs}: {}", o.describe());
     }
-    if t.lookups_outside() > 0 {
-        println!("WARNING: {} lookups clamp at a table edge, so the timing above is not bounded", t.lookups_outside());
+    // The worst-slew run carries different slews, so it is checked too.
+    if w.lookups_outside() != t.lookups_outside() {
+        println!("lookups outside the tables with the worst slew: {}", w.outside_report().unwrap_or_else(|| "none".into()));
+    }
+    let outside = t.lookups_outside().max(w.lookups_outside());
+    if outside > 0 {
+        println!("WARNING: {outside} lookups clamp at a table edge, so the timing above is not valid");
     }
     for s in &t.critical {
         println!("   {:>10} {:>4} {:7.1} ps", s.cell, s.edge, s.arrival * 1e12);

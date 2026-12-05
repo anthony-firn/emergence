@@ -8,4 +8,5 @@ description = "Chip design on the workspace's transistor-level cells: Verilog in
 [dependencies]
 rayon = "1"
 semiconductor = { path = "../semiconductor" }
-serde_json = "1"
+# Exact float parsing: cached and browser libraries read back bit for bit.
+serde_json = { version = "1", features = ["float_roundtrip"] }

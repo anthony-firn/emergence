@@ -4,10 +4,10 @@ add8,emergence,emergence_1v20_300k,chip::sta worst slew,984.38,97.16,s[7] (setup
 add8,emergence,emergence_1v20_300k,OpenSTA,984.4,97.2,emg_ff7,0,0
 mini8,emergence,emergence_1v20_300k,chip::sta,2321.9,177.71,zero (setup),0,0
 mini8,emergence,emergence_1v20_300k,chip::sta worst slew,2396.48,177.71,zero (setup),0,0
-mini8,emergence,emergence_1v20_300k,OpenSTA,2396.6,177.7,emg_ff52,0,0
+mini8,emergence,emergence_1v20_300k,OpenSTA,2396.3,177.7,emg_ff52,0,0
 mini8,emergence,emergence_1v20_300k_narrow,chip::sta,2044.67,177.71,zero (setup),55,0
 mini8,emergence,emergence_1v20_300k_narrow,chip::sta worst slew,2066.35,177.71,zero (setup),55,0
 mini8,emergence,emergence_1v20_300k_narrow,OpenSTA,2487.7,177.7,emg_ff52,55,1
-mini8,yosys_abc_emergence_cells,emergence_1v20_300k,OpenSTA,1910.0,150.0,_868_,0,0
+mini8,yosys_abc_emergence_cells,emergence_1v20_300k,OpenSTA,1909.7,150.0,_868_,0,0
 mini8,yosys_abc_emergence_cells,emergence_1v20_300k_narrow,OpenSTA,1935.0,150.0,_868_,29,5
 mini8,yosys_abc_ihp_sg13g2,ihp_sg13g2_typ_1v20_25c,OpenSTA,2747.3,165.7,_575_,0,0

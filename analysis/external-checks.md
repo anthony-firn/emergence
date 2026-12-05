@@ -117,7 +117,7 @@ fix this.
 | design | tables | `chip::sta` (default) | `chip::sta` (`worst_slew`) | OpenSTA | nets outside the tables (`chip::sta` / OpenSTA) |
 |---|---|---|---|---|---|
 | add8: registered 8-bit adder | flow's own (1–250 fF, 15 ps–2 ns) | 981.8 ps | 984.38 ps | 984.4 ps | 0 / 0 |
-| mini8 | flow's own | 2321.9 ps (431 MHz) | 2396.48 ps | 2396.6 ps (417 MHz) | 0 / 0 |
+| mini8 | flow's own | 2321.9 ps (431 MHz) | 2396.48 ps | 2396.3 ps (417 MHz) | 0 / 0 |
 | mini8 | earlier grid (1–12 fF, 15–350 ps; `export_eda ... narrow`) | 2044.7 ps (489 MHz) | 2066.4 ps | 2487.7 ps (402 MHz) | 55 / 55 by load, 0 / 1 by slew |
 
 Minimum clock period. Hold slack agrees in every case to the 0.1 ps OpenSTA
@@ -136,7 +136,7 @@ not move when the grid was widened.
    OpenSTA extrapolates linearly. Neither is valid outside the characterised
    range. On the earlier grid the clamped 2044.7 ps was **12 % too short**,
    so the clock frequency was 14 % too high, and OpenSTA's extrapolation
-   overshoots by 4 % (2488 ps against 2397 ps).
+   overshoots by 4 % (2488 ps against 2396 ps).
 
    Three changes fix it. `chip::sta` now counts every lookup outside its
    table, per kind of arc and per axis, with the nets involved
@@ -150,8 +150,9 @@ not move when the grid was widened.
    characterises to 250 fF and 2 ns, with held-out points across the
    extension (`chip.md` §4). That takes about 24 s per corner instead of
    about 4 s, once per machine: libraries are cached. On it no lookup leaves
-   the table, in either engine, and `chip::sta` gives 2321.9 ps (±98 ps
-   interpolation certificate; worst held-out error 7.0 %).
+   the table, in either engine, and `chip::sta` gives 2321.9 ps. Its ±98 ps
+   interpolation certificate is an estimate from held-out points (worst
+   7.0 %), not a guarantee: a denser sample finds 7.1 %.
    The slew axis reaches 2 ns because mini8's reset edge takes about 1 ns
    at 1.08 V and 425 K.
 2. **Slew merging.** Where several inputs reach a gate, `chip::sta` by
@@ -161,13 +162,13 @@ not move when the grid was widened.
    a slower edge can arrive later at the next stage. `chip::sta` has
    this as an option, `Constraints::worst_slew` (off by default; setup
    paths only). With it, `chip::sta` matches OpenSTA within 0.2 ps on mini8
-   (2396.48 vs 2396.6 ps) and add8 (984.38 vs 984.4 ps).
+   (2396.48 vs 2396.3 ps) and add8 (984.38 vs 984.4 ps).
    `chip/tests/timing.rs` checks the add8 value against OpenSTA's.
 
 With both made equal, the two engines agree within 0.2 ps. That checks
 `chip::sta`'s algorithm and the Liberty translation: rise and fall arcs,
 unateness of the inverting, XOR and full-adder arcs, setup and hold, and
-loads. With its default convention `chip::sta` stays 74.7 ps (3.1 %) below
+loads. With its default convention `chip::sta` stays 74.4 ps (3.1 %) below
 OpenSTA on mini8; all of that is the slew convention.
 
 **For mini8 this lowers the clock in `chip.md`.** At 1.2 V and 300 K mini8
@@ -197,7 +198,7 @@ library has a buffer priced as two inverters. ABC did not use the buffer.
 
 | netlist | cells | flip-flops | transistors | min period (OpenSTA, flow's tables) |
 |---|---|---|---|---|
-| `chip::synth` | 738 (205 INV, 403 NAND2, 59 NOR2, 11 XOR2, 7 FA) | 53 | 3696 | 2397 ps (417 MHz) |
+| `chip::synth` | 738 (205 INV, 403 NAND2, 59 NOR2, 11 XOR2, 7 FA) | 53 | 3696 | 2396 ps (417 MHz) |
 | Yosys + ABC, Emergence cells | 461 (48 INV, 182 NAND2, 173 NOR2, 5 XOR2) | 53 | 2550 | 1910 ps (524 MHz) |
 
 On the same cells, with the same timing tables and the same timing engine,
@@ -228,10 +229,6 @@ validation.
 * Equivalence is proved against Yosys's reading of the RTL; two independent
   frontends would have to misread the Verilog the same way. It assumes the
   same register encoding, as `chip::equiv` does.
-* OpenSTA's period moves by up to 0.3 ps between a library characterised in
-  the same run and one read back from the disk cache: the JSON round trip
-  changes the last bit of a few pin capacitances, enough to flip the sixth
-  decimal in the Liberty. `chip::sta` is unaffected at the printed precision.
 * The timing agreement checks the STA engine and the export, not the cells.
   The tables are still Emergence's EKV model of a 150 nm process with lumped
   capacitances. The next rung checks the characterisation method in ngspice

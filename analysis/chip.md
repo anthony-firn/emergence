@@ -162,7 +162,9 @@ the first 1–12 fF, 15–350 ps box and across the extension (`chip::library`).
 At 1.2 V and 300 K the worst is 7.0 % (INV), against 5.5 % on the first box
 alone. A denser check, two points inside each of the 25 grid cells, found at
 most 7.1 % (INV), so the held-out points miss the worst cell by under 0.1
-point. The flip-flop's clock-to-Q tables now carry a held-out certificate
+point: the certificate is a sampled estimate of the interpolation error,
+not a bound (`chip/examples/audit_tables.rs` reruns the denser check). The
+flip-flop's clock-to-Q tables now carry a held-out certificate
 too (1.7 %); before, the launch stage had none.
 
 **Check against the transistor level.** A register → 2-bit adder →
@@ -245,7 +247,9 @@ package:
 
 At the nominal estimate mini8 reaches 392 MHz at its junction temperature,
 so it misses the 400 MHz clock; the band still reaches above 1.1, so the
-requirement is undecided rather than failed. The project analysis carries
+requirement is undecided rather than failed. Power is undecided the same
+way: the nominal 10.5 W is under the 15 W budget, but the top of its band,
+at high supply and wire load, reaches 15.4 W. The project analysis carries
 the latest arrival's slew; with the worst slew, as OpenSTA does, the margin
 would be about 3 % lower, 0.95. These numbers use the tables
 of §4. With the earlier 1–12 fF tables, which clamped mini8's heavily loaded
@@ -275,7 +279,7 @@ context (`projects/mini-cpu/external/run.py`):
   none is outside, and mini8 reaches **417–431 MHz (about 420 MHz) at
   1.2 V and 300 K, not 489 MHz**. The range is the slew convention: 431 MHz
   carries the latest arrival's slew, which is not a bound, and 417 MHz the
-  worst slew, as OpenSTA does (2396.5 against OpenSTA's 2396.6 ps).
+  worst slew, as OpenSTA does (2396.5 against OpenSTA's 2396.3 ps).
 * Yosys + ABC on the same cells is 31 % smaller than `chip::synth`, with a
   20 % shorter period (25 % higher fmax).
 
@@ -292,6 +296,9 @@ context (`projects/mini-cpu/external/run.py`):
 * **The tables end at 250 fF and 2 ns.** The flow refuses a design with a
   lookup beyond them at any corner, with the count and the largest load and
   slew; it does not time it by clamping.
+* **Setup and hold are fixed values.** Each is one number per flip-flop,
+  characterised at a 50 ps data slew (80 ps clock slew, 4 fF), and not
+  checked against the slew that actually reaches D.
 * **Sequential equivalence assumes the same register encoding.**
   Equivalence is combinational over (input, state), which proves the
   synthesis but would not prove a re-encoded state machine.

@@ -11,10 +11,12 @@
 //! linear interpolant; held-out corners check it in `examples/corners.rs`.
 //!
 //! A design is refused if any timing lookup at any corner leaves the
-//! characterised cell tables. There the tables clamp, and the period and its
-//! certificate stop being bounds (`analysis/external-checks.md` §3), so a
-//! number with error bars would be wrong without saying so. The supply and
-//! temperature ranges refuse the same way.
+//! characterised cell tables. There the tables clamp: the period is no
+//! longer an interpolation of characterised points, and its held-out
+//! certificate (a sampled estimate of the interpolation error) says nothing
+//! about it (`analysis/external-checks.md` §3). A number with error bars
+//! would be wrong without saying so. The supply and temperature ranges
+//! refuse the same way.
 
 use crate::library::{self, Corner};
 use crate::power;
@@ -54,7 +56,7 @@ pub fn exact(n: &Netlist, c: &Constraints, toggles: &[f64], corner: Corner) -> R
     let t = sta::analyse(n, &lib, c);
     if let Some(what) = t.outside_report() {
         return Err(format!(
-            "{}: {} timing lookups at {:.2} V, {:.1} K fall outside the characterised cell tables, where they would clamp and the timing would not be bounded. {what}. Lower the fan-out or wire load, or widen chip::library's grid",
+            "{}: {} timing lookups at {:.2} V, {:.1} K fall outside the characterised cell tables (or are not finite), where they would clamp and the timing would not be valid. {what}. Lower the fan-out or wire load, or widen chip::library's grid",
             n.name,
             t.lookups_outside(),
             corner.vdd,

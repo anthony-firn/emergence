@@ -17,14 +17,18 @@
 //!
 //! The certificate on the critical path adds, stage by stage from the
 //! flip-flop's clock-to-Q, the table's held-out interpolation error times
-//! its delay (`semiconductor::timing`).
-//! It covers interpolation of the characterisation, not the lumped
-//! capacitance model or wires, which are assumptions.
+//! its delay (`semiconductor::timing`). It is a sampled estimate of the
+//! interpolation error, not a bound: it is the worst error at a few
+//! held-out points, and a denser sample finds errors slightly above it
+//! (`examples/audit_tables.rs`). It covers interpolation of the
+//! characterisation, not the lumped capacitance model or wires, which are
+//! assumptions.
 //!
 //! Outside the characterised box (input slew × load) a table clamps to its
-//! edge, and neither the delay nor the certificate holds there. Every such
-//! lookup is counted in `Timing::outside`, per kind of arc and per axis;
-//! `chip::corners` refuses a design that has any.
+//! edge. The delay there is no longer an interpolation of characterised
+//! points, and the certificate says nothing about it. Every such lookup is
+//! counted in `Timing::outside`, per kind of arc and per axis, and so is a
+//! non-finite slew or load; `chip::corners` refuses a design that has any.
 
 use semiconductor::gates::CellKind;
 use semiconductor::timing::TimingTable;
@@ -83,8 +87,10 @@ pub struct Stage {
 /// Table lookups of one kind of arc that fell outside the table's
 /// characterised box, where it clamps to the edge. Beyond the largest load
 /// or slew that makes setup optimistic, below the smallest it makes hold
-/// optimistic. Lookups for a net nothing reads are left out: they reach no
-/// check.
+/// optimistic. A non-finite slew or load (from a failed table entry
+/// upstream) counts as outside, since the arc would otherwise drop out of
+/// the analysis unseen. Lookups for a net nothing reads are left out: they
+/// reach no check.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outside {
     /// Lookups whose load is off the load axis, and the nets they drive.
@@ -109,7 +115,8 @@ impl Outside {
         self.slew_axis = [s[0], s[s.len() - 1]];
         self.max_load = self.max_load.max(load);
         self.max_slew = self.max_slew.max(slew);
-        let off = |x: f64, a: [f64; 2]| x < a[0] * (1.0 - 1e-9) || x > a[1] * (1.0 + 1e-9);
+        // NaN fails both comparisons, so it is outside.
+        let off = |x: f64, a: [f64; 2]| !(x >= a[0] * (1.0 - 1e-9) && x <= a[1] * (1.0 + 1e-9));
         if off(load, self.load_axis) {
             self.load += 1;
             self.load_nets.push(to);
@@ -156,7 +163,8 @@ impl Outside {
 pub struct Timing {
     /// Shortest clock period every setup and output check allows (s).
     pub min_period: f64,
-    /// Bound on the interpolation error of `min_period` (s).
+    /// Held-out estimate of the interpolation error of `min_period` (s): a
+    /// sampled estimate, not a bound.
     pub min_period_error: f64,
     /// Worst setup / output slack at the given period (s); negative fails.
     pub setup_slack: f64,
@@ -389,5 +397,29 @@ pub fn analyse(n: &Netlist, lib: &CellLib, c: &Constraints) -> Timing {
         endpoint,
         loads: load,
         outside: [cells, clk_q],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nan_slew_or_load_counts_as_outside() {
+        let tab = TimingTable {
+            slew: vec![15e-12, 2e-9],
+            load: vec![1e-15, 250e-15],
+            delay: vec![vec![1e-11; 2]; 2],
+            out_slew: vec![vec![1e-11; 2]; 2],
+            cert_error: 0.0,
+            cert_slew: 0.0,
+        };
+        let mut o = Outside::default();
+        o.note(&tab, 100e-12, 10e-15, Some(0), 1);
+        assert_eq!(o.count(), 0);
+        o.note(&tab, f64::NAN, 10e-15, Some(2), 3);
+        o.note(&tab, 100e-12, f64::NAN, Some(4), 5);
+        o.finish();
+        assert_eq!((o.slew, o.slew_nets.clone(), o.load, o.load_nets.clone()), (1, vec![2], 1, vec![5]));
     }
 }

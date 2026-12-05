@@ -52,5 +52,7 @@ jobs:
       - name: Random modules against Icarus Verilog, Yosys and Emergence's netlist in Icarus (seed 1)
         working-directory: fluid
         run: |
-          cargo build --locked --profile test -p chip --example export_eda
+          # The first export_eda run characterises and caches the cell library,
+          # which can take most of the oracle's 60 s limit per call; do it here.
+          cargo run --locked --profile test -p chip --example export_eda -- projects/mini-cpu/mini8.v "$RUNNER_TEMP/export-warmup"
           cargo run --locked --profile test -p chip-fuzz -- designs --seed 1 --cases 150 --oracle all

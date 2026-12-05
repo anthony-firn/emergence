@@ -4,12 +4,14 @@ transistors 780
 constraints period_ps 2500.0 clock_slew_ps 80.0 input_slew_ps 80.0 input_delay_ps 100.0 output_delay_ps 0.0 output_load_ff 5.0 wire_ff_per_fanout 1.0
 min_period_worst_slew_ps 984.38 (endpoint s[7] (setup))
 min_period_ps 981.82
-min_period_certificate_ps 23.11
+min_period_certificate_ps 27.83
 setup_slack_ps 1518.18
 hold_slack_ps 97.16
 endpoint s[7] (setup)
-driven_nets 42 above_table_load 0 below_table_load 0 max_load_ff 9.73 (table 1-12 fF)
-worst_held_out_delay_error_pct 5.45
+lookups_outside_tables 0 nets_outside_load 0 nets_outside_slew 0
+outside_cell_arcs load 0 (largest 8.7 fF, table 1–250 fF); slew 0 (largest 102.2 ps, table 15–2000 ps)
+outside_clock_to_q load 0 (largest 9.7 fF, table 1–250 fF); slew 0 (largest 80 ps, table 20–200 ps)
+worst_held_out_delay_error_pct 7.03
 critical_path (cell edge arrival_ps net)
   DFF clk→Q fall 116.19 rb[0]
   NAND2 rise 156.40 emg_n44

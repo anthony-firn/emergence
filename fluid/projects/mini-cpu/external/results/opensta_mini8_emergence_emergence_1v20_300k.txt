@@ -1,5 +1,5 @@
 period_ns 2.5
-worst slack 0.0120
+worst slack 0.1034
 worst slack 0.1777
 Startpoint: emg_ff2 (rising edge-triggered flip-flop clocked by clk)
 Endpoint: emg_ff52 (rising edge-triggered flip-flop clocked by clk)
@@ -11,40 +11,40 @@ Fanout       Cap      Slew     Delay      Time   Description
                     0.0800    0.0000    0.0000   clock clk (rise edge)
                               0.0000    0.0000   clock network delay (ideal)
                     0.0800    0.0000    0.0000 ^ emg_ff2/CK (EMG_DFF)
-    19    0.0720    0.2791    0.2424    0.2424 ^ emg_ff2/Q (EMG_DFF)
-    14    0.0501    0.2649    0.2465    0.4889 v emg_g9/Y (EMG_INV)
-     1    0.0036    0.0932    0.0779    0.5668 ^ emg_g10/Y (EMG_NOR2)
-     2    0.0072    0.0551    0.0465    0.6133 v emg_g11/Y (EMG_INV)
-     1    0.0036    0.0839    0.0324    0.6456 ^ emg_g73/Y (EMG_NAND2)
-     8    0.0286    0.2338    0.1364    0.7821 v emg_g74/Y (EMG_NAND2)
-     1    0.0036    0.0847    0.0717    0.8538 ^ emg_g120/Y (EMG_NAND2)
-     1    0.0036    0.0750    0.0535    0.9073 v emg_g121/Y (EMG_NAND2)
-     1    0.0036    0.0798    0.0412    0.9485 ^ emg_g152/Y (EMG_NAND2)
-     1    0.0036    0.0750    0.0525    1.0010 v emg_g153/Y (EMG_NAND2)
-     1    0.0036    0.0798    0.0412    1.0422 ^ emg_g184/Y (EMG_NAND2)
-     3    0.0133    0.1362    0.0848    1.1270 v emg_g185/Y (EMG_NAND2)
-     1    0.0036    0.0697    0.0565    1.1835 ^ emg_g215/Y (EMG_NAND2)
-     1    0.0087    0.0547    0.0433    1.2268 v emg_g216/Y (EMG_INV)
-     1    0.0087    0.1035    0.0943    1.3211 v emg_g217/CO (EMG_FA)
-     1    0.0087    0.1035    0.1089    1.4300 v emg_g218/CO (EMG_FA)
-     1    0.0087    0.1035    0.1089    1.5390 v emg_g219/CO (EMG_FA)
-     1    0.0087    0.1035    0.1089    1.6479 v emg_g220/CO (EMG_FA)
-     1    0.0087    0.1035    0.1089    1.7568 v emg_g221/CO (EMG_FA)
-     1    0.0087    0.1035    0.1089    1.8658 v emg_g222/CO (EMG_FA)
-     1    0.0036    0.0689    0.0869    1.9527 v emg_g223/S (EMG_FA)
-     1    0.0036    0.0610    0.0394    1.9921 ^ emg_g252/Y (EMG_NAND2)
-     1    0.0036    0.0713    0.0460    2.0381 v emg_g254/Y (EMG_NAND2)
-     1    0.0036    0.0797    0.0401    2.0782 ^ emg_g277/Y (EMG_NAND2)
-     1    0.0036    0.0741    0.0525    2.1307 v emg_g278/Y (EMG_NAND2)
-     1    0.0036    0.0566    0.0409    2.1716 ^ emg_g293/Y (EMG_NAND2)
-     2    0.0072    0.0469    0.0364    2.2080 v emg_g294/Y (EMG_INV)
-     1    0.0036    0.0616    0.0381    2.2461 ^ emg_g307/Y (EMG_NOR2)
-     1    0.0036    0.0850    0.0489    2.2950 v emg_g332/Y (EMG_NAND2)
-     1    0.0036    0.0498    0.0401    2.3352 ^ emg_g334/Y (EMG_NAND2)
-     1    0.0036    0.1542    0.0429    2.3780 v emg_g683/Y (EMG_NAND2)
-     1    0.0053    0.0613    0.0527    2.4307 ^ emg_g684/Y (EMG_INV)
-                    0.0613    0.0000    2.4307 ^ emg_ff52/D (EMG_DFF)
-                                        2.4307   data arrival time
+    19    0.0720    0.2770    0.2177    0.2177 ^ emg_ff2/Q (EMG_DFF)
+    14    0.0501    0.2305    0.1857    0.4034 v emg_g9/Y (EMG_INV)
+     1    0.0036    0.0873    0.0735    0.4769 ^ emg_g10/Y (EMG_NOR2)
+     2    0.0072    0.0538    0.0449    0.5218 v emg_g11/Y (EMG_INV)
+     1    0.0036    0.0795    0.0320    0.5538 ^ emg_g73/Y (EMG_NAND2)
+     8    0.0286    0.2378    0.1351    0.6889 v emg_g74/Y (EMG_NAND2)
+     1    0.0036    0.0856    0.0724    0.7612 ^ emg_g120/Y (EMG_NAND2)
+     1    0.0036    0.0752    0.0537    0.8149 v emg_g121/Y (EMG_NAND2)
+     1    0.0036    0.0806    0.0412    0.8561 ^ emg_g152/Y (EMG_NAND2)
+     1    0.0036    0.0751    0.0527    0.9088 v emg_g153/Y (EMG_NAND2)
+     1    0.0036    0.0806    0.0412    0.9500 ^ emg_g184/Y (EMG_NAND2)
+     3    0.0133    0.1368    0.0850    1.0350 v emg_g185/Y (EMG_NAND2)
+     1    0.0036    0.0691    0.0566    1.0916 ^ emg_g215/Y (EMG_NAND2)
+     1    0.0087    0.0546    0.0432    1.1348 v emg_g216/Y (EMG_INV)
+     1    0.0087    0.1036    0.0942    1.2290 v emg_g217/CO (EMG_FA)
+     1    0.0087    0.1036    0.1089    1.3379 v emg_g218/CO (EMG_FA)
+     1    0.0087    0.1036    0.1089    1.4469 v emg_g219/CO (EMG_FA)
+     1    0.0087    0.1036    0.1089    1.5558 v emg_g220/CO (EMG_FA)
+     1    0.0087    0.1036    0.1089    1.6648 v emg_g221/CO (EMG_FA)
+     1    0.0087    0.1036    0.1089    1.7737 v emg_g222/CO (EMG_FA)
+     1    0.0036    0.0689    0.0869    1.8606 v emg_g223/S (EMG_FA)
+     1    0.0036    0.0599    0.0394    1.9000 ^ emg_g252/Y (EMG_NAND2)
+     1    0.0036    0.0712    0.0457    1.9457 v emg_g254/Y (EMG_NAND2)
+     1    0.0036    0.0805    0.0401    1.9858 ^ emg_g277/Y (EMG_NAND2)
+     1    0.0036    0.0742    0.0527    2.0385 v emg_g278/Y (EMG_NAND2)
+     1    0.0036    0.0575    0.0409    2.0794 ^ emg_g293/Y (EMG_NAND2)
+     2    0.0072    0.0471    0.0367    2.1161 v emg_g294/Y (EMG_INV)
+     1    0.0036    0.0617    0.0381    2.1542 ^ emg_g307/Y (EMG_NOR2)
+     1    0.0036    0.0859    0.0489    2.2031 v emg_g332/Y (EMG_NAND2)
+     1    0.0036    0.0500    0.0404    2.2435 ^ emg_g334/Y (EMG_NAND2)
+     1    0.0036    0.1556    0.0429    2.2864 v emg_g683/Y (EMG_NAND2)
+     1    0.0053    0.0615    0.0529    2.3393 ^ emg_g684/Y (EMG_INV)
+                    0.0615    0.0000    2.3393 ^ emg_ff52/D (EMG_DFF)
+                                        2.3393   data arrival time
 
                     0.0800    2.5000    2.5000   clock clk (rise edge)
                               0.0000    2.5000   clock network delay (ideal)
@@ -54,9 +54,9 @@ Fanout       Cap      Slew     Delay      Time   Description
                                         2.4427   data required time
 -------------------------------------------------------------------------------------
                                         2.4427   data required time
-                                       -2.4307   data arrival time
+                                       -2.3393   data arrival time
 -------------------------------------------------------------------------------------
-                                        0.0120   slack (MET)
+                                        0.1034   slack (MET)
 
 
 Startpoint: emg_ff36 (rising edge-triggered flip-flop clocked by clk)
@@ -89,69 +89,3 @@ Path Type: min
 
 
 == limits
-max slew
-
-Pin                                    Limit    Slew   Slack
-------------------------------------------------------------
-emg_g569/Y                              0.35    0.60   -0.25 (VIOLATED)
-
-max capacitance
-
-Pin                                    Limit     Cap   Slack
-------------------------------------------------------------
-emg_g569/Y                              0.01    0.19   -0.17 (VIOLATED)
-emg_ff2/Q                               0.01    0.07   -0.06 (VIOLATED)
-emg_ff3/Q                               0.01    0.06   -0.05 (VIOLATED)
-emg_g9/Y                                0.01    0.05   -0.04 (VIOLATED)
-emg_ff10/Q                              0.01    0.05   -0.04 (VIOLATED)
-emg_ff11/Q                              0.01    0.05   -0.04 (VIOLATED)
-emg_ff5/Q                               0.01    0.05   -0.04 (VIOLATED)
-emg_ff6/Q                               0.01    0.05   -0.04 (VIOLATED)
-emg_ff7/Q                               0.01    0.05   -0.04 (VIOLATED)
-emg_ff8/Q                               0.01    0.05   -0.04 (VIOLATED)
-emg_ff9/Q                               0.01    0.05   -0.04 (VIOLATED)
-emg_g13/Y                               0.01    0.05   -0.03 (VIOLATED)
-emg_ff0/Q                               0.01    0.04   -0.03 (VIOLATED)
-emg_ff1/Q                               0.01    0.04   -0.03 (VIOLATED)
-emg_ff4/Q                               0.01    0.04   -0.03 (VIOLATED)
-emg_g100/Y                              0.01    0.03   -0.02 (VIOLATED)
-emg_g103/Y                              0.01    0.03   -0.02 (VIOLATED)
-emg_g47/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g110/Y                              0.01    0.03   -0.02 (VIOLATED)
-emg_g117/Y                              0.01    0.03   -0.02 (VIOLATED)
-emg_g24/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g25/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g38/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g39/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g48/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g55/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g56/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g59/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g60/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g71/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g74/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g82/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g86/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g92/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g95/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g97/Y                               0.01    0.03   -0.02 (VIOLATED)
-emg_g0/Y                                0.01    0.03   -0.02 (VIOLATED)
-emg_g3/Y                                0.01    0.03   -0.01 (VIOLATED)
-emg_g189/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g193/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g197/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g201/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g205/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g209/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g213/Y                              0.01    0.02   -0.01 (VIOLATED)
-emg_g185/Y                              0.01    0.01   -0.00 (VIOLATED)
-emg_g6/Y                                0.01    0.01   -0.00 (VIOLATED)
-emg_ff44/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff45/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff46/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff47/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff48/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff49/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff50/Q                              0.01    0.01   -0.00 (VIOLATED)
-emg_ff51/Q                              0.01    0.01   -0.00 (VIOLATED)
-

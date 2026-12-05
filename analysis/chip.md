@@ -121,14 +121,16 @@ Resynthesis turns the ROM's 13-deep `?:` decode chain into a 4-level tree:
 | mini8 | before | after |
 |---|---|---|
 | transistors | 5642 | 3696 (−34 %) |
-| fmax (1.2 V, 300 K, 1 fF wires)* | 321 MHz | 489 MHz (+52 %) |
-| energy per cycle (25 % activity) | 1.32 pJ | 1.16 pJ |
+| fmax (1.2 V, 300 K, 1 fF wires) | 255 MHz | 431 MHz (+69 %) |
+| fmax, worst slew (as OpenSTA) | 247 MHz | 417 MHz (+69 %) |
+| energy per cycle (25 % activity) | 1.66 pJ | 1.30 pJ |
 
-\* Superseded: both fmax values were timed on the 1–12 fF tables, and
-mini8 has nets well above 12 fF, where `chip::sta` clamps. Characterised to
-250 fF, the "after" netlist runs at 417–431 MHz, about 420 MHz
-([below](#checked-against-open-source-eda)). The "before" figure and the
-+52 % were not re-derived.
+These are timed on tables characterised to 250 fF and 2 ns (§4). The
+tables used to stop at 12 fF, and `chip::sta` clamped every lookup beyond
+them: 55 of mini8's nets are loaded past 12 fF, up to 186 fF on
+the inverted reset. That made the clock 14 % too fast (489 MHz instead of
+431 MHz) and the energy 11 % too low
+([below](#checked-against-open-source-eda)).
 
 The choice is depth-driven, so arithmetic designs can grow (the
 accumulator ALU gains 15 %).
@@ -142,7 +144,26 @@ accumulator ALU gains 15 %).
 * carries rise and fall separately through each cell's unateness
   (inverting gates, a positive-unate carry, non-unate XOR and sum);
 * computes late and early arrivals, and the critical path with its
-  accumulated held-out interpolation certificate.
+  accumulated held-out interpolation certificate, from the flip-flop's
+  clock-to-Q onwards;
+* counts every table lookup outside the characterised box, per kind of arc
+  (cells, clock-to-Q) and per axis (load, input slew), with the nets
+  involved and the largest load and slew looked up.
+
+**The tables' range.** Cells are characterised at input slews of 15, 40,
+120, 350, 1000 and 2000 ps and loads of 1, 4, 12, 40, 120 and 250 fF. A table
+clamps outside that box, which is not a bound: beyond it setup is optimistic,
+below it hold is. So the flow (`chip::corners`, used by the project analysis
+and the browser) refuses a design with any lookup outside the box at any of
+its nine corners, and says which. The `report` example prints the counts.
+mini8's largest load is 186 fF, and its largest slew 0.69 ns at 1.2 V, 300 K
+and about 1.0 ns at 1.08 V, 425 K. The certificate's held-out points sit in
+the first 1–12 fF, 15–350 ps box and across the extension (`chip::library`).
+At 1.2 V and 300 K the worst is 7.0 % (INV), against 5.5 % on the first box
+alone. A denser check, two points inside each of the 25 grid cells, found at
+most 7.1 % (INV), so the held-out points miss the worst cell by under 0.1
+point. The flip-flop's clock-to-Q tables now carry a held-out certificate
+too (1.7 %); before, the launch stage had none.
 
 **Check against the transistor level.** A register → 2-bit adder →
 register pipeline is flattened to one transistor network with a driven
@@ -151,12 +172,15 @@ bisected for the worst carry ripple (00+00, then 11+01):
 
 | | shortest period |
 |---|---|
-| STA | 340.4 ± 2.2 ps |
+| STA | 340.4 ± 4.9 ps |
 | every transistor simulated | 337.5 ps |
 
-STA is safe and within 0.9 %. With zero input delay STA reports a 2.8 ps
-hold violation, which is real: an input changing exactly at the clock edge
-would break the flip-flop's hold requirement.
+STA is safe and within 0.9 %. Its certificate grew from ±2.2 ps when the
+grid was widened: each table's certificate is its worst held-out point, now
+including the coarser extension, and the clock-to-Q stage is now certified.
+With zero input delay STA reports a 2.8 ps hold violation, which is real: an
+input changing exactly at the clock edge would break the flip-flop's hold
+requirement.
 
 ## 5. Power, against transistors
 
@@ -174,10 +198,12 @@ on power. A second design, out of sample, would make that claim firmer.
 
 ## 6. Corners: supply × temperature
 
-Characterising a library takes about 2.2 s for the combinational cells
-(after parallelising: it was 8.9 s) plus 2.3 s for the flip-flop. A project
-asks for many temperatures, because the junction temperature is solved
-together with the leakage it causes.
+Characterising a library on the grid of §4 takes about 24 s on six threads,
+mostly the combinational cells at 2 ns and 250 fF, where each transient runs
+longest. The earlier 1–12 fF, 15–350 ps grid took about 4 s, so the wider
+grid costs about six times as much. A project asks for many temperatures,
+because the junction temperature is solved together with the leakage it
+causes.
 
 So the design is analysed exactly on a 3 × 3 grid, supply 1.08/1.2/1.32 V
 by temperature 250/337.5/425 K, and interpolated quadratically, leakage in
@@ -188,14 +214,14 @@ Check on mini8 at four corners characterised directly:
 
 | corner | period error | energy error | leakage error |
 |---|---|---|---|
-| 1.14 V, 293.75 K | +3.0 ps (indicator 4.9) | −0.08 % | −10.7 % |
-| 1.26 V, 381.25 K | −3.2 ps (8.6) | +0.09 % | +8.9 % |
-| 1.20 V, 300 K | −1.1 ps (16.2) | −0.04 % | −9.8 % |
-| 1.10 V, 400 K | +7.4 ps (**5.1**) | +0.06 % | +7.9 % |
+| 1.14 V, 293.75 K | +2.3 ps (indicator 3.4) | −0.08 % | −10.9 % |
+| 1.26 V, 381.25 K | −2.2 ps (5.9) | +0.08 % | +9.1 % |
+| 1.20 V, 300 K | −0.9 ps (12.2) | −0.04 % | −10.0 % |
+| 1.10 V, 400 K | +6.3 ps (**4.2**) | +0.06 % | +7.9 % |
 
-The period indicator was optimistic once, by 1.43×, so the project
+The period indicator was optimistic once, by 1.50×, so the project
 analysis claims twice the indicator. The energy and leakage indicators
-covered every case.
+covered every case. No lookup left the tables at any of the 13 corners.
 
 ## 7. In the project graph
 
@@ -212,18 +238,22 @@ package:
 
 | requirement | result |
 |---|---|
-| junction ≤ 105 °C | 77.1 °C [62.9, 97.8], met; loop settled in 10 iterations, existence proven |
-| power ≤ 15 W | 9.45 W [6.16, 13.58], met; leakage 51 mW |
-| no hold violations | 191 ps [166, 222], met |
-| fmax ≥ 1.1 × clock | 1.12* [0.93, 1.35], **undecided**: regulator tolerance 51 %, wire estimate 19 %, packaging (via temperature) 3 % |
+| junction ≤ 105 °C | 80.8 °C [64.6, 105.0], met, by 0.02 K at the top of the band; loop settled in 10 iterations, existence proven |
+| power ≤ 15 W | 10.5 W [6.7, 15.4], **undecided**; leakage 60 mW |
+| no hold violations | 192 ps [166, 224], met |
+| fmax ≥ 1.1 × clock | 0.98 [0.79, 1.23], **undecided**: regulator tolerance 43 %, wire estimate 27 %, packaging (via temperature) 3 % |
 
-\* Superseded: this margin was computed with the 1–12 fF tables, which clamp
-mini8's heavily loaded nets. Scaled by the correction measured at 300 K
-([below](#checked-against-open-source-eda)), the margin is about 0.96–0.99.
-That is below 1, so **the 400 MHz clock is missed**. The project analysis has
-not yet been rerun on corrected tables.
+At the nominal estimate mini8 reaches 392 MHz at its junction temperature,
+so it misses the 400 MHz clock; the band still reaches above 1.1, so the
+requirement is undecided rather than failed. The project analysis carries
+the latest arrival's slew; with the worst slew, as OpenSTA does, the margin
+would be about 3 % lower, 0.95. These numbers use the tables
+of §4. With the earlier 1–12 fF tables, which clamped mini8's heavily loaded
+nets, the margin read 1.12 [0.93, 1.35] and the power 9.45 W [6.16, 13.58],
+met: the clamped tables under-read both the delay and the switching energy
+of those nets.
 
-The critical path at 1.2 V, 337.5 K has 34 stages: instruction decode,
+The critical path at 1.2 V, 337.5 K has 32 stages: instruction decode,
 the register-file multiplexer, a 7-stage ripple carry, the ALU select and
 the zero flag.
 
@@ -239,12 +269,13 @@ context (`projects/mini-cpu/external/run.py`):
 * On add8, a registered adder whose loads all stay inside the table,
   OpenSTA agrees with `chip::sta` within 0.3 % on the same netlist and
   tables. With the new `worst_slew` option, they agree within 0.2 ps.
-* In mini8, 55 nets exceed the 12 fF table (and one net's slew leaves the
-  350 ps axis), where `chip::sta` clamps.
-  Characterised to 250 fF, mini8 reaches **417–431 MHz (about 420 MHz) at
+* On the earlier 1–12 fF tables, 55 of mini8's nets were loaded beyond the
+  table, where `chip::sta` clamped. It now counts such lookups and finds the
+  same 55 nets OpenSTA flags; the flow refuses them. On the current tables
+  none is outside, and mini8 reaches **417–431 MHz (about 420 MHz) at
   1.2 V and 300 K, not 489 MHz**. The range is the slew convention: 431 MHz
   carries the latest arrival's slew, which is not a bound, and 417 MHz the
-  worst slew, as OpenSTA does.
+  worst slew, as OpenSTA does (2396.5 against OpenSTA's 2396.6 ps).
 * Yosys + ABC on the same cells is 31 % smaller than `chip::synth`, with a
   20 % shorter period (25 % higher fmax).
 
@@ -257,7 +288,10 @@ context (`projects/mini-cpu/external/run.py`):
 * **Ideal clock.** No skew and no clock tree, and one clock domain.
 * **Synthesis is basic.** No carry-lookahead or carry-select adders, no
   retiming, no technology-independent optimisation beyond 6-input cones,
-  and no sizing (one drive strength per cell).
+  and no sizing (one drive strength per cell) or buffering.
+* **The tables end at 250 fF and 2 ns.** The flow refuses a design with a
+  lookup beyond them at any corner, with the count and the largest load and
+  slew; it does not time it by clamping.
 * **Sequential equivalence assumes the same register encoding.**
   Equivalence is combinational over (input, state), which proves the
   synthesis but would not prove a re-encoded state machine.

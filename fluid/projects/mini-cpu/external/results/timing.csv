@@ -1,13 +1,13 @@
 design,netlist,liberty,engine,min_period_ps,hold_slack_ps,endpoint,nets_over_table_load,nets_over_table_slew
-add8,emergence,emergence_1v20_300k,chip::sta,981.82,97.16,s[7] (setup),,
-add8,emergence,emergence_1v20_300k,chip::sta worst slew,984.38,97.16,s[7] (setup),,
+add8,emergence,emergence_1v20_300k,chip::sta,981.82,97.16,s[7] (setup),0,0
+add8,emergence,emergence_1v20_300k,chip::sta worst slew,984.38,97.16,s[7] (setup),0,0
 add8,emergence,emergence_1v20_300k,OpenSTA,984.4,97.2,emg_ff7,0,0
-mini8,emergence,emergence_1v20_300k,chip::sta,2044.67,177.71,zero (setup),,
-mini8,emergence,emergence_1v20_300k,chip::sta worst slew,2066.35,177.71,zero (setup),,
-mini8,emergence,emergence_1v20_300k,OpenSTA,2488.0,177.7,emg_ff52,55,1
-mini8,emergence,emergence_1v20_300k_wide,chip::sta,2321.9,177.71,zero (setup),,
-mini8,emergence,emergence_1v20_300k_wide,chip::sta worst slew,2396.48,177.71,zero (setup),,
-mini8,emergence,emergence_1v20_300k_wide,OpenSTA,2396.3,177.7,emg_ff52,0,0
-mini8,yosys_abc_emergence_cells,emergence_1v20_300k,OpenSTA,1935.3,150.0,_868_,29,5
-mini8,yosys_abc_emergence_cells,emergence_1v20_300k_wide,OpenSTA,1909.7,150.0,_868_,0,0
+mini8,emergence,emergence_1v20_300k,chip::sta,2321.9,177.71,zero (setup),0,0
+mini8,emergence,emergence_1v20_300k,chip::sta worst slew,2396.48,177.71,zero (setup),0,0
+mini8,emergence,emergence_1v20_300k,OpenSTA,2396.6,177.7,emg_ff52,0,0
+mini8,emergence,emergence_1v20_300k_narrow,chip::sta,2044.67,177.71,zero (setup),55,0
+mini8,emergence,emergence_1v20_300k_narrow,chip::sta worst slew,2066.35,177.71,zero (setup),55,0
+mini8,emergence,emergence_1v20_300k_narrow,OpenSTA,2487.7,177.7,emg_ff52,55,1
+mini8,yosys_abc_emergence_cells,emergence_1v20_300k,OpenSTA,1910.0,150.0,_868_,0,0
+mini8,yosys_abc_emergence_cells,emergence_1v20_300k_narrow,OpenSTA,1935.0,150.0,_868_,29,5
 mini8,yosys_abc_ihp_sg13g2,ihp_sg13g2_typ_1v20_25c,OpenSTA,2747.3,165.7,_575_,0,0

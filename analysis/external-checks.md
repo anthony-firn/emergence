@@ -162,7 +162,7 @@ loads.
 cells characterised to 250 fF, mini8 reaches **417–431 MHz, about 420 MHz**,
 not 489 MHz. The range is the slew convention. 431 MHz carries the latest
 arrival's slew, which is not a bound. 417 MHz carries the worst slew, as
-OpenSTA does. The worst path to a live register (`acc[7]`, 2376.0 ps) gives
+OpenSTA does. The worst path to a live register (`acc[7]`, 2376.0 ps in OpenSTA, worst slew, wide tables) gives
 421 MHz.
 
 The mini-cpu project's clock margin (fmax/clock = 1.12 at 400 MHz and

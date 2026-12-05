@@ -107,7 +107,7 @@ one-to-one, so agreement on every (input, state) point is a proof. Up to
 | 8-bit barrel shifter | 126 NAND2, 18 INV | 540 | proven, 4096 |
 | 6-bit comparators and max | 9 FA, … | 668 | proven, 4096 |
 | traffic-light FSM (case, timer) | 6 DFF, … | 588 | proven, 256 |
-| mini8 CPU | 53 DFF, 7 FA, 403 NAND2, … | 3696 | sampled, 20 000 (54 state bits); **proven** with Yosys ([below](#checked-against-open-source-eda)) |
+| mini8 CPU | 53 DFF, 7 FA, 403 NAND2, … | 3696 | sampled, 20 000 (53 state bits plus reset); **proven** with Yosys ([below](#checked-against-open-source-eda)) |
 
 Changing one gate's kind in a proven netlist is caught.
 

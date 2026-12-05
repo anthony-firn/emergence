@@ -65,14 +65,15 @@ impl<'a> Interp<'a> {
                 let mut v = 0u128;
                 for p in parts {
                     let pw = width(m, p)?;
-                    v = (v << pw) | (self.eval(p, pw)? & mask(pw));
+                    // checked: a 128-bit part shifts everything out
+                    v = v.checked_shl(pw as u32).unwrap_or(0) | (self.eval(p, pw)? & mask(pw));
                 }
                 v
             }
             Expr::Repeat(n, x) => {
                 let xw = width(m, x)?;
                 let one = self.eval(x, xw)? & mask(xw);
-                (0..*n).fold(0u128, |acc, _| (acc << xw) | one)
+                (0..*n).fold(0u128, |acc, _| acc.checked_shl(xw as u32).unwrap_or(0) | one)
             }
             Expr::Unary(op, a) => match *op {
                 "~" => !self.eval(a, w)?,

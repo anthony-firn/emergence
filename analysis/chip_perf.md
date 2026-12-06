@@ -77,11 +77,13 @@ the same runner: if `main` differs from its own baseline too, the gate says
 so, and that the PR is not the cause. The cause is either the environment or
 a change that reached `main` without a baseline update (a direct push, or a
 merge over a failing gate); when the environment matches the baseline's, the
-gate names only the second. Checked: all 52 numbers were
-bit-identical on a developer machine (rustc 1.91.1) and in all 36 records
-retained from this change's CI runs up to run 47577963342, on four
-hosted-runner CPU types (Intel Xeon 6975P-C ×21, AMD EPYC 9V45 ×11, Intel Xeon
-Platinum 8370C ×2 and 8573C ×2; rustc 1.100.1).
+gate names only the second. Checked: each commit's QoR was bit-identical
+on a developer machine (rustc 1.91.1) and in all 40 records retained from
+this change's CI runs up to run 47584770933, on five hosted-runner CPU types
+(Intel Xeon 6975P-C ×23, AMD EPYC 9V45 ×11, AMD EPYC 7763 ×2, Intel Xeon
+Platinum 8370C ×2 and 8573C ×2; rustc 1.100.1). Two of them, from run
+47584770933, have the 58 numbers on PR #8's tables: `main`, measured through
+the frozen recipe, and this change, identical. The rest predate PR #8.
 
 The timed runs characterise the libraries fresh (`FLUID_CACHE` must be
 empty), since characterisation is most of the time they measure. Before
@@ -144,14 +146,15 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   and a benchmark crate; the flow needs counts of a few functions, which
   callgrind's own triggers give.
 * **Cost.** Valgrind runs this floating-point, libm-heavy code about 50–80
-  times slower than native; the full-adder characterisation alone is ~8 s
-  native and ~6 minutes counted. On the 4-vCPU hosted runners a pull
+  times slower than native. On PR #8's wider tables characterisation is 599 G
+  of the 611 G instructions counted, and the full adder alone 511.6 G (11.8
+  times what it was): 63 minutes counted, on one vCPU, and the critical path
+  of the job. In run 47584770933 (Intel Xeon 6975P-C, 4 vCPUs) a pull
   request's `measure` job (two builds, base and PR counted side by side, three
-  timed runs each) takes about 9 minutes and `gate` about 10 s; a push to
-  `main` (one commit, five timed runs) about 10 minutes. The wider tables of
-  the planned STA change make characterisation about 6 times the work, which
-  should put the full-adder count near 36 minutes, a PR's `measure` near 40
-  and a push to `main` near 45 (an estimate; the job limit is 90). A pull
+  timed runs each of about 2 minutes) took 76 minutes, and `gate` 9 s. A push
+  to `main` (one commit, five timed runs) does the same full-adder count, so
+  expect about 75 minutes. The same flow took 1.4 times as long on a Xeon
+  Platinum 8370C as on a 6975P-C, so the job limit is 180 minutes. A pull
   request is not measured, and its gate passes with a note, when it changes
   none of: the chip crate and the local crates it depends on (normal,
   per-target, dev and build dependencies, and `[patch]` crates, read from the
@@ -195,6 +198,13 @@ instruction noise (at most 0.011 %, in the 2.7 M-instruction `sta` stage) is
 too small to matter, and its source (likely Rust's randomly seeded hash maps)
 was not pinned down. Workflow logs expire; the numbers are kept here.
 
+These counts are from before PR #8, which made characterisation about ten
+times the work. A/A has not been re-run on the wider tables. Run 47584770933
+measured `main` through the frozen recipe and this change through
+`chip::library`'s functions, the same work in different binaries: every row
+agreed within 0.002 % but `synth` (0.034 %), `power` (0.012 %) and `sta`
+(0.25 %, in 9.7 M instructions, where PR #8 added the lookup counting).
+
 **Threshold: +1 % per row.** That is almost 90 times the worst A/A difference
 seen in any row, so a failure is a real change in the work done, not noise.
 The noise would allow a much tighter gate (around 0.1 %); 1 % is kept because
@@ -232,11 +242,12 @@ summaries carry a Markdown table of recent commits.
 commits of `main` too, one runner each, with the current harness copied into
 each old checkout (the harness is the instrument; the commit's own copy is
 used if the current one does not compile there). The first push to `main`,
-while `perf-data` does not exist, does this by itself for 30 commits (the
-most one run takes), so the trend starts with history: that reaches back
-past PR #4 whether this change lands as one commit or as its own commits, and
-shows PR #8's QoR step. The current harness builds at all of them, with the frozen recipe
-of their era where needed (checked at `main`'s tip and at commits before
-PR #8 and before PR #4). The publish path was tested from this branch into
-a throwaway `perf-data-test-*` branch (three commits, then an append), since
-deleted.
+while `perf-data` does not exist, does this by itself for 30 commits (the most
+one run takes), so the trend starts with history: that reaches back past PR #4
+whether this change lands as one commit or as its own commits, and shows PR
+#8's QoR step. The current harness builds at all of them, with the frozen
+recipe of their era where needed (checked at `main`'s tip and at commits
+before PR #8 and before PR #4). It is a one-off of 31 jobs: those on PR #8's
+tables take about as long as a push, the earlier ones about 10 minutes. The
+publish path was tested from this branch into a throwaway `perf-data-test-*`
+branch (three commits, then an append), since deleted.

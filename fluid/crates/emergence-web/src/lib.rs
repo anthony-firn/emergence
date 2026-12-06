@@ -680,6 +680,26 @@ mod tests {
             assert!(r["critical"]["stages"].as_array().unwrap().len() > 1);
         });
     }
+    // tt-mini8's loadable CPU loads 29 nets beyond the cell tables, so the
+    // flow refuses it unrepaired. With fan-out repair (chip::buffer) every
+    // lookup is inside the tables at all nine corners, here at the top of
+    // the mini-cpu project's wire band, 1.5 fF per connection.
+    #[test]
+    fn browser_chip_flow_times_a_design_that_needs_fanout_repair() {
+        small_pool(|| {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/cad/data/chip-corners.json");
+            let corners: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let verilog = include_str!("../../../projects/mini-cpu/external/mini8_load.v");
+            let r = chip_config(&json!({"libs":corners["corners"],"verilog":verilog,"frequency":100e6,"vdd":1.08,"temperature":425.,"wire_cap":1.5e-15,"samples":500})).unwrap();
+            assert!(r["equivalence"]["mismatch"].is_null());
+            assert_eq!(r["flops"], 247);
+            assert!(r["timing"]["fmax"].as_f64().unwrap() > 0.);
+            let raw = chip::synth::synthesize_unbuffered(&chip::rtl::parse(verilog).unwrap()).unwrap();
+            let c = chip::sta::Constraints { period: 1e-8, wire_cap: 1.5e-15, ..Default::default() };
+            let err = chip::corners::at(&raw, &c, &vec![0.0; raw.comb.n_nets], 1.08, 425.).unwrap_err();
+            assert!(err.contains("outside the characterised cell tables"), "{err}");
+        });
+    }
     #[test]
     fn feature_tree_models_mesh_and_refuse_files() {
         small_pool(|| {

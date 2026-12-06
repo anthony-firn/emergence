@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check Emergence's mini8 flow against open-source EDA tools.
 
-    python3 run.py [export|equiv|synth|sim|sta|all]      (default: all)
+    python3 run.py [export|equiv|synth|sim|sta|load|all]      (default: all)
 
 Needs on PATH: cargo, yosys, iverilog and vvp; for `sta`, OpenSTA as `sta` or
 inside `openroad`. IHP SG13G2 cell views are fetched by fetch_ihp.sh into a
@@ -26,6 +26,8 @@ CELLS = os.path.join(B, "emergence_cells.v")
 ELIB = os.path.join(B, "emergence_1v20_300k.lib")
 NLIB = os.path.join(B, "emergence_1v20_300k_narrow.lib")
 ADD8 = os.path.join(HERE, "add8.v")
+# tt-mini8's loadable CPU, which needs fan-out repair (chip::buffer).
+LOAD = os.path.join(HERE, "mini8_load.v")
 # Port values after each edge: reset, then Fibonacci mod 256 every 9 cycles.
 FIB = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 121]
 
@@ -71,17 +73,17 @@ def export():
 # by one-step induction that if every pair agrees in one cycle it agrees in
 # the next, from any state, not only from reset.
 EQUIV = """read_verilog {rtl}
-prep -top mini8
+prep -top {top}
 async2sync
 dffunmap
-rename mini8 gold
+rename {top} gold
 design -stash gold
 read_verilog {cells} {gate}
-prep -top mini8
+prep -top {top}
 flatten
 async2sync
 dffunmap
-rename mini8 gate
+rename {top} gate
 design -stash gate
 design -copy-from gold -as gold gold
 design -copy-from gate -as gate gate
@@ -92,9 +94,9 @@ equiv_status {strict}
 """
 
 
-def prove(gate, tag, strict=False):
+def prove(gate, tag, strict=False, rtl=RTL, top="mini8"):
     """(points, proven, unproven); with `strict`, Yosys itself fails unless all are proven."""
-    code, out = yosys(EQUIV.format(rtl=RTL, cells=CELLS, gate=gate, strict="-assert" if strict else ""),
+    code, out = yosys(EQUIV.format(rtl=rtl, top=top, cells=CELLS, gate=gate, strict="-assert" if strict else ""),
                       os.path.join(B, f"equiv_{tag}.ys"))
     m = re.search(r"Found (\d+) \$equiv cells.*?Of those cells (\d+) are proven and (\d+) are unproven", out, re.S)
     if code or not m:
@@ -277,6 +279,42 @@ def sta():
     write_csv("timing.csv", rows)
 
 
+def load():
+    """mini8_load after fan-out repair: Yosys proves it equal to its RTL, three
+    tree inverters made pass-through (a polarity error) must fail the proof,
+    and OpenSTA times it on the same tables as chip::sta's worst slew."""
+    run(["cargo", "run", "-q", "--release", "-p", "chip", "--example", "export_eda", "--", LOAD, B], cwd=FLUID)
+    shutil.copy(os.path.join(B, "mini8_load_emergence_sta.txt"), os.path.join(R, "mini8_load_emergence_sta.txt"))
+    gate = os.path.join(B, "mini8_load_emergence.v")
+    found, proven, unproven = prove(gate, "load", strict=True, rtl=LOAD, top="mini8_load")
+    rows = [["check", "result"], ["Yosys equiv_induct", f"{proven} of {found} proven"]]
+    # Tree inverters drive the nets numbered after synthesis's own.
+    text = open(gate).read().splitlines()
+    first = int(re.search(r"tree_nets_from emg_n(\d+)", open(os.path.join(R, "mini8_load_emergence_sta.txt")).read()).group(1))
+    tree = [i for i, l in enumerate(text) if re.match(r"\s+EMG_INV ", l) and int(re.search(r"\.Y\(emg_n(\d+)\)", l).group(1)) >= first]
+    caught = 0
+    for i in random.Random(1).sample(tree, 3):
+        a, y = re.search(r"\.A\(([^)]+)\)", text[i]).group(1), re.search(r"\.Y\(([^)]+)\)", text[i]).group(1)
+        mut = list(text)
+        mut[i] = f"  assign {y} = {a};"
+        path = os.path.join(B, "mutant_load.v")
+        open(path, "w").write("\n".join(mut) + "\n")
+        caught += prove(path, "mutant_load", rtl=LOAD, top="mini8_load")[2] > 0
+    rows.append([f"3 of {len(tree)} tree inverters made pass-through", f"{caught} of 3 caught"])
+    tool = shutil.which("sta") or shutil.which("openroad") or sys.exit("no OpenSTA (sta or openroad) on PATH")
+    env = dict(os.environ, LIB=ELIB, NETLIST=gate, TOP="mini8_load")
+    out = run([tool, "-no_init", "-exit", os.path.join(HERE, "sta.tcl")], env=env)
+    open(os.path.join(R, "opensta_mini8_load_emergence_1v20_300k.txt"), "w").write(out[out.index("period_ns"):])
+    period = float(re.search(r"^period_ns ([\d.]+)", out, re.M).group(1))
+    setup, hold = (float(x) for x in re.findall(r"^worst slack (-?[\d.]+)", out, re.M)[:2])
+    st = open(os.path.join(R, "mini8_load_emergence_sta.txt")).read()
+    worst = float(re.search(r"min_period_worst_slew_ps ([\d.]+)", st).group(1))
+    rows.append(["min period, chip::sta worst slew (ps)", worst])
+    rows.append(["min period, OpenSTA (ps)", round((period - setup) * 1e3, 2)])
+    rows.append(["hold slack, OpenSTA (ps)", round(hold * 1e3, 2)])
+    write_csv("mini8_load.csv", rows)
+
+
 def tools():
     sta = shutil.which("sta")
     v = [run(["yosys", "-V"]).strip(), run(["iverilog", "-V"]).splitlines()[0],
@@ -289,7 +327,7 @@ def main():
     os.makedirs(B, exist_ok=True)
     os.makedirs(R, exist_ok=True)
     tools()
-    steps = {"export": export, "equiv": equiv, "synth": synth, "sim": simulate, "sta": sta}
+    steps = {"export": export, "equiv": equiv, "synth": synth, "sim": simulate, "sta": sta, "load": load}
     want = sys.argv[1:] or ["all"]
     for s in (list(steps) if want == ["all"] else want):
         steps[s]()

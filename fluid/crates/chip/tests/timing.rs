@@ -147,19 +147,32 @@ fn worst_slew_matches_opensta_inside_the_tables() {
 }
 
 /// A lookup beyond the tables is counted, and the flow refuses the design;
-/// mini8 stays inside them.
+/// fan-out repair splits the net, and the same design is then accepted.
+/// mini8 stays inside the tables without repair.
 #[test]
 fn lookups_outside_the_tables_are_counted_and_refused() {
     let lib = library::at(Corner::NOMINAL).unwrap();
     let c = Constraints { period: 2.5e-9, input_delay: 100e-12, wire_cap: 1e-15, ..Default::default() };
     // One inverter drives 80 flip-flops: about 430 fF, beyond the 250 fF axis.
-    let fan = synthesize(&parse("module fan(input clk, input a, output reg [79:0] y);\n  always @(posedge clk) y <= {80{~a}};\nendmodule").unwrap()).unwrap();
+    let m = parse("module fan(input clk, input a, output reg [79:0] y);\n  always @(posedge clk) y <= {80{~a}};\nendmodule").unwrap();
+    let fan = chip::synth::synthesize_unbuffered(&m).unwrap();
     let t = analyse(&fan, &lib, &c);
     println!("fan-out of 80: {}", t.outside_report().unwrap_or_default());
     assert_eq!(t.outside[0].load_nets.len(), 1);
     assert!(t.outside[0].load > 0 && t.outside[0].max_load > 250e-15);
     let err = chip::corners::exact(&fan, &c, &vec![0.0; fan.comb.n_nets], Corner::NOMINAL).unwrap_err();
     assert!(err.contains("outside the characterised cell tables"), "{err}");
+    // Repaired: three subnets under a root inverter, the same function, and
+    // every lookup inside the tables.
+    let fixed = synthesize(&m).unwrap();
+    assert_eq!(fixed.cells()["INV"], fan.cells()["INV"] + 4, "{:?}", fixed.cells());
+    // 81 input and state bits: sampled.
+    let eq = chip::equiv::check(&m, &fixed, 2000).unwrap();
+    assert!(eq.mismatch.is_none(), "{}", eq.mismatch.unwrap());
+    let t = analyse(&fixed, &lib, &c);
+    assert_eq!(t.lookups_outside(), 0, "{}", t.outside_report().unwrap_or_default());
+    assert!(t.outside[0].max_load <= chip::buffer::MAX_LOAD);
+    chip::corners::exact(&fixed, &c, &vec![0.0; fixed.comb.n_nets], Corner::NOMINAL).unwrap();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../projects/mini-cpu/mini8.v");
     let mini8 = synthesize(&parse(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap();
     let t = analyse(&mini8, &lib, &c);

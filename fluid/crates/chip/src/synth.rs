@@ -9,7 +9,8 @@
 //! equality tests. Each register bit becomes a D flip-flop whose D input is
 //! its next-state function. The result maps one-to-one onto the library:
 //! the cells the netlist names are the cells that were simulated at
-//! transistor level and characterised.
+//! transistor level and characterised. Last, nets loaded beyond the cell
+//! tables are split into inverter trees (`chip::buffer`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -769,8 +770,16 @@ impl Netlist {
     }
 }
 
-/// Synthesize a parsed module.
+/// Synthesize a parsed module, then split every net loaded beyond
+/// `buffer::MAX_LOAD` into an inverter tree (`chip::buffer`).
 pub fn synthesize(m: &Module) -> Result<Netlist, String> {
+    let n = synthesize_unbuffered(m)?;
+    Ok(crate::buffer::repair(n, &crate::buffer::PinCaps::model(), &crate::buffer::Plan::default()).0)
+}
+
+/// Synthesize a parsed module without fan-out repair: nets may load their
+/// drivers beyond the cell tables.
+pub fn synthesize_unbuffered(m: &Module) -> Result<Netlist, String> {
     let mut ctx = Ctx { m, g: Graph::default(), sources: BTreeMap::new(), drivers: BTreeMap::new(), memo: HashMap::new(), visiting: vec![] };
     let mut pi = 0u32;
     let mut input_bits = Vec::new();

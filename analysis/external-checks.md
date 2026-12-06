@@ -28,6 +28,7 @@ it fails if the equivalence is not proven). The numbers below are in
 | Reset from an unknown power-up state (4-state simulation) | Emergence's netlist needs **2** reset cycles; the RTL and Yosys netlists need 1 |
 | STA engine: same netlist, same tables | OpenSTA agrees within 0.3 % on a design whose loads all stay in the table (add8). With `chip::sta`'s `worst_slew` option the two agree within 0.2 ps, on add8 and on mini8. |
 | mini8 clock in `chip.md` (was 489 MHz) | **Was optimistic; fixed.** On the flow's earlier 1–12 fF tables, 55 nets carried loads beyond the table and `chip::sta` clamped those lookups. It now counts them (the same 55 nets OpenSTA flags), the flow refuses them, and the cells are characterised to 250 fF and 2 ns. The clock is **417–431 MHz (about 420 MHz)**. |
+| tt-mini8's loadable CPU after fan-out repair (`run.py load`, `chip.md` §3) | **proven** equal to its RTL (267 of 267 `$equiv` cells). Each of three tree inverters made pass-through, a polarity error, is caught. OpenSTA finds no net beyond the tables and gives 4453.2 ps against `chip::sta`'s 4453.6 ps (worst slew), 0.4 ps apart on a path twice mini8's length. |
 | Synthesis on the same cells: Yosys + ABC vs `chip::synth` | Yosys + ABC: 31 % fewer transistors (2550 vs 3696) and a 20 % shorter period (25 % higher fmax) |
 
 ## Setup
@@ -188,6 +189,17 @@ precomputed corner libraries (`web/cad/data/chip-corners.json`). They are
 now characterised on the same grid, and a test checks that they match
 `chip::library`'s grid. A design with a lookup outside the tables is
 refused there too, and the page shows the reason.
+
+**A design that needs fan-out repair.** tt-mini8's loadable CPU
+(`external/mini8_load.v`) loads 29 nets past 250 fF unrepaired, up to
+884 fF. `chip::buffer` splits them into inverter trees (`chip.md` §3).
+`run.py load` exports the repaired netlist. Yosys proves it equal to the RTL
+and catches three tree inverters made pass-through. OpenSTA, with the same
+constraints, flags no net beyond `max_capacitance` or `max_transition`. It
+gives a minimum period of 4453.2 ps, against `chip::sta`'s 4453.6 ps with
+the worst slew, and the same hold slack (189.1 against 189.3 ps). The gap is
+0.4 ps (0.01 %), against 0.2 ps on mini8, whose critical path is half as
+long. Its cause was not traced.
 
 ## 4. Synthesis: `chip::synth` against Yosys + ABC on the same cells
 

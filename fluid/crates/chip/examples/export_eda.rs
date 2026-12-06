@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use chip::library::{self, Corner, CLOCK_SLEWS, HELD};
 use chip::rtl::Dir;
-use chip::{rtl, sta, synth};
+use chip::{buffer, rtl, sta, synth};
 use semiconductor::gates::CellKind;
 use semiconductor::timing::TimingTable;
 
@@ -178,7 +178,11 @@ fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(2).expect("output directory"));
     std::fs::create_dir_all(&dir).unwrap();
     let m = rtl::parse(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{e}"));
-    let n = synth::synthesize(&m).unwrap_or_else(|e| panic!("{e}"));
+    // As synth::synthesize does, keeping the repair's report. Tree inverters
+    // drive the nets numbered from the unrepaired netlist's count on.
+    let raw = synth::synthesize_unbuffered(&m).unwrap_or_else(|e| panic!("{e}"));
+    let tree_nets = raw.comb.n_nets;
+    let (n, fix) = buffer::repair(raw, &buffer::PinCaps::model(), &buffer::Plan::default());
     let top = n.name.clone();
 
     // Net names: module input bits, register bits (as in the RTL), ties, then emg_n<id>.
@@ -244,6 +248,9 @@ fn main() {
     let tw = sta::analyse(&n, &lib, &sta::Constraints { worst_slew: true, ..c });
     let cert = lib.comb.cells.iter().flat_map(|c| c.outs.iter().flatten()).map(|p| p.rise.cert_error.max(p.fall.cert_error)).fold(0.0, f64::max);
     let mut r = format!("design {top}\ncells {:?}\ntransistors {}\n", n.cells(), n.transistors());
+    if fix.nets > 0 {
+        let _ = writeln!(r, "fanout_repair nets {} inverters {} depth {} tree_nets_from emg_n{tree_nets}", fix.nets, fix.inverters, fix.depth);
+    }
     let _ = writeln!(r, "constraints period_ps {:.1} clock_slew_ps {:.1} input_slew_ps {:.1} input_delay_ps {:.1} output_delay_ps {:.1} output_load_ff {:.1} wire_ff_per_fanout {:.1}", c.period * 1e12, c.clock_slew * 1e12, c.input_slew * 1e12, c.input_delay * 1e12, c.output_delay * 1e12, c.output_load * 1e15, c.wire_cap * 1e15);
     let _ = writeln!(r, "min_period_worst_slew_ps {:.2} (endpoint {})", tw.min_period * 1e12, tw.endpoint);
     let _ = writeln!(r, "min_period_ps {:.2}\nmin_period_certificate_ps {:.2}\nsetup_slack_ps {:.2}\nhold_slack_ps {:.2}\nendpoint {}", t.min_period * 1e12, t.min_period_error * 1e12, t.setup_slack * 1e12, t.hold_slack * 1e12, t.endpoint);

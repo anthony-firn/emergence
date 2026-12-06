@@ -1,0 +1,101 @@
+period_ns 2.5
+worst slack -1.9532
+worst slack 0.1891
+Startpoint: emg_ff2 (rising edge-triggered flip-flop clocked by clk)
+Endpoint: emg_ff13 (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+
+Fanout       Cap      Slew     Delay      Time   Description
+-------------------------------------------------------------------------------------
+                    0.0800    0.0000    0.0000   clock clk (rise edge)
+                              0.0000    0.0000   clock network delay (ideal)
+                    0.0800    0.0000    0.0000 ^ emg_ff2/CK (EMG_DFF)
+     2    0.0086    0.0660    0.1021    0.1021 ^ emg_ff2/Q (EMG_DFF)
+     2    0.0072    0.0490    0.0390    0.1411 v emg_g3/Y (EMG_INV)
+    51    0.1876    0.6617    0.3479    0.4890 ^ emg_g5/Y (EMG_INV)
+     1    0.0036    0.1265    0.0972    0.5861 v emg_g14/Y (EMG_INV)
+     3    0.0107    0.0714    0.0627    0.6489 ^ emg_g15/Y (EMG_INV)
+    50    0.1788    0.6601    0.3543    1.0031 v emg_g18/Y (EMG_INV)
+     1    0.0036    0.1565    0.1156    1.1187 ^ emg_g6072/Y (EMG_NAND2)
+     1    0.0036    0.0876    0.0655    1.1842 v emg_g6073/Y (EMG_NAND2)
+     1    0.0036    0.1492    0.0448    1.2290 ^ emg_g6108/Y (EMG_NAND2)
+     1    0.0036    0.0797    0.0645    1.2935 v emg_g6109/Y (EMG_NAND2)
+     1    0.0036    0.1231    0.0425    1.3360 ^ emg_g6251/Y (EMG_NAND2)
+     1    0.0036    0.0821    0.0630    1.3990 v emg_g6253/Y (EMG_NAND2)
+     1    0.0036    0.1052    0.0432    1.4422 ^ emg_g6539/Y (EMG_NAND2)
+     7    0.0250    0.2158    0.1290    1.5712 v emg_g6541/Y (EMG_NAND2)
+    41    0.1467    0.9905    0.5350    2.1062 ^ emg_g6607/Y (EMG_NOR2)
+    40    0.1431    0.6728    0.5831    2.6893 v emg_g6608/Y (EMG_INV)
+     1    0.0036    0.1492    0.1019    2.7912 ^ emg_g6664/Y (EMG_NAND2)
+     5    0.0205    0.1911    0.1219    2.9131 v emg_g6665/Y (EMG_NAND2)
+     2    0.0097    0.0827    0.0715    2.9846 ^ emg_g6707/Y (EMG_INV)
+     1    0.0036    0.0705    0.0445    3.0291 v emg_g6717/Y (EMG_NOR2)
+     1    0.0087    0.0533    0.0424    3.0715 ^ emg_g6718/Y (EMG_INV)
+     1    0.0087    0.0663    0.0935    3.1650 ^ emg_g6719/CO (EMG_FA)
+     1    0.0087    0.0663    0.0962    3.2613 ^ emg_g6720/CO (EMG_FA)
+     1    0.0087    0.0663    0.0962    3.3575 ^ emg_g6721/CO (EMG_FA)
+     1    0.0087    0.0663    0.0962    3.4538 ^ emg_g6722/CO (EMG_FA)
+     1    0.0087    0.0663    0.0962    3.5500 ^ emg_g6723/CO (EMG_FA)
+     1    0.0087    0.0663    0.0962    3.6463 ^ emg_g6724/CO (EMG_FA)
+     1    0.0036    0.0495    0.0831    3.7294 ^ emg_g6725/S (EMG_FA)
+     1    0.0036    0.1113    0.0465    3.7759 v emg_g6842/Y (EMG_NAND2)
+     1    0.0036    0.0543    0.0470    3.8229 ^ emg_g6844/Y (EMG_NAND2)
+     1    0.0036    0.0836    0.0474    3.8703 v emg_g6867/Y (EMG_NAND2)
+     1    0.0036    0.0543    0.0436    3.9139 ^ emg_g6868/Y (EMG_NAND2)
+     1    0.0036    0.0840    0.0474    3.9613 v emg_g6891/Y (EMG_NAND2)
+     1    0.0036    0.0552    0.0437    4.0050 ^ emg_g6892/Y (EMG_NAND2)
+     1    0.0036    0.0840    0.0476    4.0526 v emg_g6915/Y (EMG_NAND2)
+     2    0.0072    0.0630    0.0509    4.1035 ^ emg_g6916/Y (EMG_NAND2)
+     1    0.0036    0.0858    0.0491    4.1527 v emg_g6951/Y (EMG_NAND2)
+     1    0.0036    0.0554    0.0403    4.1930 ^ emg_g6953/Y (EMG_NAND2)
+     1    0.0036    0.1506    0.0444    4.2374 v emg_g7417/Y (EMG_NAND2)
+     1    0.0036    0.0666    0.0588    4.2962 ^ emg_g7418/Y (EMG_NAND2)
+     1    0.0036    0.1506    0.0475    4.3437 v emg_g8156/Y (EMG_NAND2)
+     1    0.0053    0.0606    0.0522    4.3960 ^ emg_g8157/Y (EMG_INV)
+                    0.0606    0.0000    4.3960 ^ emg_ff13/D (EMG_DFF)
+                                        4.3960   data arrival time
+
+                    0.0800    2.5000    2.5000   clock clk (rise edge)
+                              0.0000    2.5000   clock network delay (ideal)
+                              0.0000    2.5000   clock reconvergence pessimism
+                                        2.5000 ^ emg_ff13/CK (EMG_DFF)
+                             -0.0573    2.4427   library setup time
+                                        2.4427   data required time
+-------------------------------------------------------------------------------------
+                                        2.4427   data required time
+                                       -4.3960   data arrival time
+-------------------------------------------------------------------------------------
+                                       -1.9532   slack (VIOLATED)
+
+
+Startpoint: rst (input port clocked by clk)
+Endpoint: emg_ff55 (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock clk (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.1000    0.1000 ^ input external delay
+   0.0000    0.1000 ^ rst (in)
+   0.0513    0.1513 v emg_g8160/Y (EMG_NAND2)
+   0.0407    0.1920 ^ emg_g8162/Y (EMG_NAND2)
+   0.0000    0.1920 ^ emg_ff55/D (EMG_DFF)
+             0.1920   data arrival time
+
+   0.0000    0.0000   clock clk (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000   clock reconvergence pessimism
+             0.0000 ^ emg_ff55/CK (EMG_DFF)
+   0.0028    0.0028   library hold time
+             0.0028   data required time
+-------------------------------------------------------------
+             0.0028   data required time
+            -0.1920   data arrival time
+-------------------------------------------------------------
+             0.1891   slack (MET)
+
+
+== limits

@@ -1,0 +1,6 @@
+check,result
+Yosys equiv_induct,267 of 267 proven
+3 of 140 tree inverters made pass-through,3 of 3 caught
+"min period, chip::sta worst slew (ps)",4453.59
+"min period, OpenSTA (ps)",4453.2
+"hold slack, OpenSTA (ps)",189.1

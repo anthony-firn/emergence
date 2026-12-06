@@ -1,14 +1,19 @@
 //! Synthesize a Verilog file and report timing and power at the nominal
 //! corner: `cargo run -p chip --release --example report -- design.v [MHz]`.
 use chip::library::{self, Corner};
-use chip::{equiv, power, rtl, sta, synth};
+use chip::{buffer, equiv, power, rtl, sta, synth};
 fn main() {
     let path = std::env::args().nth(1).expect("Verilog file");
     let mhz: f64 = std::env::args().nth(2).map(|s| s.parse().unwrap()).unwrap_or(500.0);
     let m = rtl::parse(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{e}"));
-    let n = synth::synthesize(&m).unwrap_or_else(|e| panic!("{e}"));
+    // As synth::synthesize does, with the repair's report.
+    let raw = synth::synthesize_unbuffered(&m).unwrap_or_else(|e| panic!("{e}"));
+    let (n, fix) = buffer::repair(raw, &buffer::PinCaps::model(), &buffer::Plan::default());
     let eq = equiv::check(&m, &n, 20_000).unwrap();
     println!("{}: {:?}, {} transistors; equivalence on {} points{}: {}", n.name, n.cells(), n.transistors(), eq.points, if eq.exhaustive { " (all)" } else { "" }, if eq.mismatch.is_none() { "ok" } else { "MISMATCH" });
+    if fix.nets > 0 {
+        println!("fan-out repair: {} nets over {:.0} fF split by {} inverters (up to {} deep); largest load {:.1} fF before, {:.1} fF after", fix.nets, buffer::MAX_LOAD * 1e15, fix.inverters, fix.depth, fix.max_load_before * 1e15, fix.max_load_after * 1e15);
+    }
     let t0 = std::time::Instant::now();
     let lib = library::at(Corner::NOMINAL).unwrap();
     println!("library ready in {:.1} s", t0.elapsed().as_secs_f64());

@@ -29,10 +29,13 @@ on:
 
 permissions: {}
 
-# A newer push to a PR supersedes its run; every commit to main is recorded.
+# A newer push to a PR supersedes its run. Pushes to main run one at a time:
+# one that arrives during a run waits, and replaces any already waiting; each
+# run measures every commit since the newest recorded one, so the replaced
+# run's commits are measured by the next (perf.py plan).
 concurrency:
-  group: chip-perf-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: chip-perf-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Pinned: instruction counts depend on the compiler. Bump it in its own PR.
@@ -40,8 +43,8 @@ env:
   CARGO_TERM_COLOR: never
   DATA_BRANCH: ${{ inputs.data_branch || 'perf-data' }}
   # The first push to main, while DATA_BRANCH does not exist, also measures
-  # this many earlier commits, so the trend starts with history.
-  BOOTSTRAP_BACKFILL: "30"
+  # up to this many earlier commits, so the trend starts with main's history.
+  BOOTSTRAP_BACKFILL: "60"
 
 jobs:
   plan:
@@ -174,7 +177,7 @@ jobs:
   # The only job that can write: it runs no build and no measured code, only
   # perf.py from the commit being recorded, and pushes one branch.
   publish:
-    needs: measure
+    needs: [plan, measure]
     if: >-
       !cancelled() && (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.aa_runs == '0'))
@@ -192,6 +195,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src
+          fetch-depth: 0 # records are ordered along main's first-parent line
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -200,13 +204,14 @@ jobs:
       - name: Append, render and push
         env:
           TOKEN: ${{ github.token }}
+          PLANNED: ${{ needs.plan.outputs.groups }}
         run: |
           b64=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
           echo "::add-mask::$b64"
           auth="AUTHORIZATION: basic $b64"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          # No concurrency group (it would drop queued runs): a push that loses
-          # a race starts again from the new tip; appending is idempotent.
+          # A dispatched backfill can race a push: the one that loses starts
+          # again from the new tip; appending is idempotent.
           for attempt in 1 2 3 4 5; do
             rm -rf data
             if git -c http.extraheader="$auth" ls-remote --exit-code --heads "$url" "$DATA_BRANCH" > /dev/null; then

@@ -14,6 +14,7 @@ How and why: analysis/chip_perf.md.
 import argparse
 import hashlib
 import html
+import itertools
 import json
 import math
 import os
@@ -25,7 +26,6 @@ import sys
 import tempfile
 import time
 import tomllib
-from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +41,9 @@ ACCEPT_LABEL = "perf-regression-accepted"
 # Not a gate: a note when the PR's whole run is this much slower than its
 # base's on the same runner (A/A: under 0.5 %).
 WALL_NOTICE_PCT = 3.0
+# Most first-parent commits one run measures besides its own: a backfill, or
+# a push catching up on commits whose run was cancelled.
+MAX_BACKFILL = 30
 # The harness's frozen cell recipes for commits before chip::library had
 # per-cell functions, newest first: the wider-table library with flip-flop
 # certificates and Timing::outside (#8), and the one before it.
@@ -100,19 +103,37 @@ def summary(text):
 
 # ---------------------------------------------------------------- plan
 
+def recorded(branch):
+    """The commits the data branch has records of; None if it does not exist."""
+    r = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", branch], cwd=ROOT, capture_output=True)
+    if r.returncode == 2:
+        return None
+    if r.returncode:
+        sys.exit(f"cannot read {branch} (exit {r.returncode}); not planning a backfill on a guess")
+    git("fetch", "--quiet", "origin", f"refs/heads/{branch}")
+    return {json.loads(l)["sha"] for l in git("show", f"FETCH_HEAD:{DATA_FILE}").splitlines() if l.strip()}
+
+
 def cmd_plan(a):
     """Matrix groups; the revisions in one group are measured on one runner.
-    The first push to main with no data branch yet also backfills."""
+    A push to main measures every first-parent commit since the newest one
+    the data branch has (at most MAX_BACKFILL back), so the commits of a run
+    that was cancelled or replaced are measured by the next; pushes run one
+    at a time (the workflow's concurrency group). With no data branch yet it
+    bootstraps, BOOTSTRAP_BACKFILL commits back."""
     event, head = os.environ["EVENT"], os.environ["GITHUB_SHA"]
     aa = int(os.environ.get("AA_RUNS") or 0)
     back = int(os.environ.get("BACKFILL") or 0)
-    if not (0 <= aa <= 10 and 0 <= back <= 30):
-        sys.exit("aa_runs must be 0-10 and backfill 0-30")
+    if not (0 <= aa <= 10 and 0 <= back <= MAX_BACKFILL):
+        sys.exit(f"aa_runs must be 0-10 and backfill 0-{MAX_BACKFILL}")
+    revs = None
     if event == "push":
-        branch = os.environ.get("DATA_BRANCH", "perf-data")
-        missing = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", branch],
-                                 cwd=ROOT, capture_output=True).returncode == 2
-        back = int(os.environ.get("BOOTSTRAP_BACKFILL") or 0) if missing else 0
+        have = recorded(os.environ.get("DATA_BRANCH", "perf-data"))
+        if have is None:
+            revs = git("rev-list", "--first-parent", f"--max-count={int(os.environ.get('BOOTSTRAP_BACKFILL') or 0) + 1}", head).split()
+        else:
+            line = git("rev-list", "--first-parent", f"--max-count={MAX_BACKFILL + 1}", head).split()
+            revs = line[:1] + list(itertools.takewhile(lambda r: r not in have, line[1:]))
     if event == "pull_request":
         # The merge commit's first parent is the base the PR is merged onto.
         base = git("rev-parse", f"{head}^1")
@@ -128,7 +149,7 @@ def cmd_plan(a):
     elif aa:
         groups = [{"id": f"aa{i}", "revs": [head, head], "repeats": 5} for i in range(aa)]
     else:
-        revs = git("rev-list", "--first-parent", f"--max-count={back + 1}", head).split()
+        revs = revs or git("rev-list", "--first-parent", f"--max-count={back + 1}", head).split()
         groups = [{"id": f"c{i:02d}", "revs": [r], "repeats": 5 if i == 0 else 3} for i, r in enumerate(revs)]
     print("groups=" + json.dumps(groups))
 
@@ -642,22 +663,37 @@ def cmd_publish(a):
     data = data_dir / DATA_FILE
     old = [json.loads(l) for l in data.read_text().splitlines() if l.strip()] if data.exists() else []
     have = {r["sha"] for r in old}
-    new = []
+    new, failed = [], []
     for p in sorted(Path(a.records).rglob("r*.json")):
         r = load(p)
         if "error" in r:
-            print(f"skip {r['short']}: {r['error']}")
+            failed.append(r["short"])  # the only error: the harness does not build there
         elif r["sha"] not in have:
             new.append(r)
             have.add(r["sha"])
-    # Commit order: backfills arrive newest first or after newer commits.
-    # Stable, so equal times keep their order.
-    records = sorted(old + new, key=lambda r: datetime.fromisoformat(r["date"]).timestamp())
+    records = in_commit_order(old + new)
     data.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in records))
     (data_dir / "index.html").write_text(render_html(records))
     (data_dir / ".nojekyll").touch()  # if Pages serves this branch: as-is
     md = [f"## Chip performance and QoR on main: {len(new)} new record(s), {len(records)} in all", ""]
     fresh = {r["sha"] for r in new}
+    # What this run planned and did not record, and records that failed a
+    # check: said here, not dropped silently.
+    planned = [rev for g in json.loads(os.environ.get("PLANNED") or "[]") for rev in g["revs"]]
+    seen = have | {r["sha"] for r in map(load, Path(a.records).rglob("r*.json"))}
+    warnings = [
+        ("Not measured (the harness does not build there)", failed),
+        ("No record (its measure job failed or was cancelled; re-measure with a `workflow_dispatch` backfill)",
+         [git("rev-parse", "--short", s) for s in dict.fromkeys(planned) if s not in seen]),
+        ("QoR differed between runs of the same build",
+         [r["short"] for r in records if r["sha"] in fresh and r.get("deterministic") is False]),
+        ("QoR differs with the library read back from the disk cache (expected before serde_json's "
+         "`float_roundtrip` was turned on)", [r["short"] for r in records if r["sha"] in fresh and r.get("cache_exact") is False]),
+    ]
+    for text, shorts in warnings:
+        if shorts:
+            print(f"::warning::{text}: {', '.join(shorts)}")
+            md += [f"**Warning**: {text}: {', '.join(f'`{c}`' for c in shorts)}.", ""]
     for i, kind, text in steps(records):
         if records[i]["sha"] in fresh:
             changed = len(qor_diff(records[i - 1]["qor"], records[i]["qor"]))
@@ -667,6 +703,21 @@ def cmd_publish(a):
            "Instructions: callgrind, one thread, nominal corner. Wall time: median of the timed runs, "
            "one thread, all three corners (noisy; not gated)."]
     summary("\n".join(md))
+
+
+def in_commit_order(records):
+    """Records in the first-parent order of the commit publishing them, oldest
+    first. Not by committer time: a rebase gives many commits the same one. A
+    record whose commit is off that line (main rewritten since) stays after
+    the record it followed."""
+    if git("rev-parse", "--is-shallow-repository") == "true":
+        sys.exit("publish needs the full history to order the records (fetch-depth: 0)")
+    line = {sha: i for i, sha in enumerate(git("rev-list", "--first-parent", "--reverse", "HEAD").split())}
+    keys, last = {}, -1
+    for r in records:
+        last = line.get(r["sha"], last)
+        keys[r["sha"]] = (last, r["sha"] not in line)
+    return sorted(records, key=lambda r: keys[r["sha"]])
 
 
 def cell(r, key, spec, unit=""):

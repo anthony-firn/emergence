@@ -231,24 +231,97 @@ class Perf(unittest.TestCase):
 
     # ------------------------------------------------------------ publish
 
-    def test_publish_orders_by_commit_time_and_marks_steps(self):
-        recs = self.tmp / "records"
-        new = self.record("c" * 40, self.stepped())
-        new.update(date="2026-12-06T10:00:00-08:00", baseline={"reason": "Wider load tables", "matches": True})
-        old = self.record("a" * 40)
-        old.update(date="2026-12-06T09:00:00-08:00", baseline={"reason": "Initial", "matches": True})
-        write(recs / "c00/r0.json", json.dumps(new))  # newest first, as a backfill arrives
-        write(recs / "c01/r0.json", json.dumps(old))
+    # ------------------------------------------------------------ plan on main
+
+    def commits(self, n, when="2026-12-05T15:33:28+00:00"):
+        """n commits on main, all with one committer time, as a rebase leaves them."""
+        shas = []
+        for i in range(n):
+            write(self.repo / f"notes/{len(shas)}-{i}.txt", f"{i}\n")
+            git(self.repo, "add", "-A")
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", f"c{i}"],
+                           cwd=self.repo, check=True, env={**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when})
+            shas.append(git(self.repo, "rev-parse", "HEAD"))
+        return shas
+
+    def origin(self, recorded=None):
+        """A remote for the test repo, with a perf-data branch recording `recorded`."""
+        remote = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        git(self.repo, "remote", "add", "origin", str(remote))
+        if recorded is not None:
+            data = self.tmp / "data-src"
+            write(data / "mini8.jsonl", "".join(json.dumps({"sha": sha}) + "\n" for sha in recorded))
+            git(data, "init", "-q", "-b", "perf-data")
+            git(data, "add", "-A")
+            git(data, "commit", "-q", "-m", "data")
+            git(data, "push", "-q", str(remote), "perf-data")
+
+    def plan_push(self, head):
+        r = subprocess.run([sys.executable, str(self.repo / "perf/perf.py"), "plan"], capture_output=True, text=True, check=True,
+                           env={**os.environ, "EVENT": "push", "GITHUB_SHA": head, "BOOTSTRAP_BACKFILL": "60"})
+        groups = json.loads(dict(line.split("=", 1) for line in r.stdout.splitlines())["groups"])
+        return [g["revs"][0] for g in groups]
+
+    def test_push_measures_every_commit_since_the_newest_record(self):
+        shas = self.commits(4)
+        self.origin(recorded=[self.base, shas[0]])
+        # The run for shas[1] was replaced while it waited: the next catches up.
+        self.assertEqual(self.plan_push(shas[3]), shas[3:0:-1])
+
+    def test_first_push_bootstraps_the_history(self):
+        shas = self.commits(3)
+        self.origin()
+        self.assertEqual(self.plan_push(shas[2]), shas[::-1] + [self.base])
+
+    # ------------------------------------------------------------ publish
+
+    def publish(self, recs, planned=()):
         data = self.tmp / "data"
         r = subprocess.run([sys.executable, str(self.repo / "perf/perf.py"), "publish", "--records", str(recs), "--data", str(data)],
-                           capture_output=True, text=True, env={**os.environ, "GITHUB_STEP_SUMMARY": os.devnull})
+                           capture_output=True, text=True,
+                           env={**os.environ, "GITHUB_STEP_SUMMARY": os.devnull, "PLANNED": json.dumps([{"revs": list(planned)}])})
         self.assertEqual(r.returncode, 0, r.stderr)
-        shas = [json.loads(l)["sha"][0] for l in (data / "mini8.jsonl").read_text().splitlines()]
-        self.assertEqual(shas, ["a", "c"])
-        self.assertIn("QoR step at `ccccccc` (1 metrics): baseline updated: Wider load tables.", r.stdout)
-        page = (data / "index.html").read_text()
+        return r.stdout, [json.loads(l)["sha"] for l in (data / "mini8.jsonl").read_text().splitlines()]
+
+    def test_publish_follows_first_parent_order_not_commit_time(self):
+        # A rebase leaves commits with one committer time (here also earlier
+        # than the base's); a backfill's groups are numbered newest first.
+        shas = self.commits(6)
+        line = [self.base] + shas
+        recs = self.tmp / "records"
+        for i, sha in enumerate(reversed(line[:5])):
+            step = line.index(sha) >= 3
+            rec = self.record(sha, self.stepped() if step else None)
+            rec.update(date="2026-12-05T15:33:28+00:00",
+                       baseline={"reason": "Wider load tables" if step else "Initial", "matches": True})
+            write(recs / f"records-c{i:02d}/r0.json", json.dumps(rec))
+        out, order = self.publish(recs, planned=line[:5])
+        self.assertEqual(order, line[:5])
+        self.assertIn(f"QoR step at `{line[3][:7]}` (1 metrics): baseline updated: Wider load tables.", out)
+        self.assertNotIn("::warning::", out)
+        # Later pushes append in the same order.
+        shutil.rmtree(recs)
+        for i, sha in enumerate(reversed(line[5:])):
+            write(recs / f"records-c{i:02d}/r0.json", json.dumps({**self.record(sha, self.stepped()), "date": "2026-12-05T15:33:28+00:00"}))
+        _, order = self.publish(recs)
+        self.assertEqual(order, git(self.repo, "log", "--first-parent", "--reverse", "--format=%H").split())
+        page = (self.tmp / "data/index.html").read_text()
         self.assertEqual(page.count("<script>"), 1)
 
+    def test_publish_lists_what_it_did_not_record_and_failed_checks(self):
+        shas = self.commits(4)
+        recs = self.tmp / "records"
+        write(recs / "records-c00/r0.json", json.dumps({**self.record(shas[3]), "cache_exact": False}))
+        write(recs / "records-c01/r0.json", json.dumps({**self.record(shas[2]), "deterministic": False}))
+        write(recs / "records-c02/r0.json", json.dumps({"sha": shas[1], "short": shas[1][:7], "error": "the harness does not build at this commit"}))
+        out, order = self.publish(recs, planned=shas[::-1])
+        self.assertEqual(order, shas[2:])
+        self.assertIn(f"::warning::Not measured (the harness does not build there): {shas[1][:7]}", out)
+        self.assertIn(f"::warning::No record (its measure job failed or was cancelled; re-measure with a `workflow_dispatch` backfill): {shas[0][:7]}", out)
+        self.assertIn(f"::warning::QoR differed between runs of the same build: {shas[2][:7]}", out)
+        self.assertIn(f"::warning::QoR differs with the library read back from the disk cache", out)
+        self.assertIn(shas[3][:7], out.split("disk cache")[1])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

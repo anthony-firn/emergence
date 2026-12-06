@@ -111,11 +111,11 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   exactly that stage's instructions on all threads (rayon's worker included).
   The flow's stages (`parse`, `synth`, `equiv`, `simulate`, `activity`, `sta`,
   `power`) run in one process with the library loaded from a cache.
-  Characterisation, about 84 % of all instructions, runs one cell per process.
-  The cells come from the harness, which takes them from the library
-  (`CellKind::ALL` and the flip-flop; today INV, NAND2, NOR2, XOR2, FA, DFF),
-  so a new cell kind is counted without a change here. The units run in
-  parallel, the longest (FA, 43.5 G instructions) first.
+  Characterisation, 98 % of all instructions (599 G of 611 G), runs one cell
+  per process. The cells come from the harness, which takes them from the
+  library (`CellKind::ALL` and the flip-flop; today INV, NAND2, NOR2, XOR2,
+  FA, DFF), so a new cell kind is counted without a change here. The units
+  run in parallel, the longest (FA, 511.6 G instructions) first.
 * **The per-cell recipe is checked.** `chip::library::at` builds the library
   from `characterise_cell` (on the grid, with certificates) and
   `characterise_dff` (likewise, with the flip-flop's certificates), and the
@@ -151,10 +151,17 @@ a whole-flow slowdown over 3 % on the PR's runner adds a note, not a failure.
   of the 611 G instructions counted, and the full adder alone 511.6 G (11.8
   times what it was): 63 minutes counted, on one vCPU, and the critical path
   of the job. A pull request's `measure` job (two builds, base and PR counted
-  side by side, three timed runs each of 2–3 minutes) took 76 minutes in run
-  47584770933 (Intel Xeon 6975P-C, 4 vCPUs) and 94 in run 47591870570 (AMD
-  EPYC 7763); `gate` takes about 10 s. A push to `main` (one commit, five
-  timed runs) does the same full-adder count, so expect the same. Before
+  side by side, three timed runs each of 1.5–3 minutes) took, on 4-vCPU
+  hosted runners:
+
+  | run | runner CPU | `measure` |
+  |---|---|---|
+  | 47600146080 | AMD EPYC 9V45 | 58 min |
+  | 47584770933 | Intel Xeon 6975P-C | 76 min |
+  | 47591870570 | AMD EPYC 7763 | 94 min |
+
+  `gate` takes about 10 s. A push to `main` (one commit, five timed runs)
+  does the same full-adder count, so expect the same. Before
   PR #8 the flow took 1.4 times as long on a Xeon Platinum 8370C as on a
   6975P-C, so the job limit is 180 minutes. A pull
   request is not measured, and its gate passes with a note, when it changes
@@ -229,11 +236,25 @@ same commit twice on each of several runners and publishes nothing.
 The `publish` job is the only one with write access (`contents: write`, that
 job only). It runs no build and no measured code: it downloads the records,
 appends them to `mini8.jsonl` on `perf-data`, renders `index.html` (static
-HTML, inline SVG, no external assets) and pushes. It has no concurrency
-group, which would drop queued runs; a push that loses a race starts again
-from the new tip, and appending is idempotent. Records are ordered by commit
-time. Pull requests only read. `pull_request_target` is not used, actions
-are pinned by commit, and no checkout keeps its token.
+HTML, inline SVG, no external assets) and pushes. Records are kept in
+`main`'s first-parent order, oldest first, not by committer time, which a
+rebase makes equal for many commits; publish reads the full history for
+that and refuses a shallow checkout.
+
+Pushes to `main` run one at a time (a workflow concurrency group): a push
+that arrives during a run waits, and replaces any push already waiting, which
+GitHub then shows as cancelled. Each push measures every first-parent commit
+since the newest one on `perf-data` (at most 30), so the commits of a replaced
+run are measured by the next, and the first push's backfill runs once. A
+dispatched backfill can still race a push: the one that loses starts again
+from the new tip, and appending is idempotent. The publish summary warns
+about every planned commit it has no record of (a failed or cancelled measure
+job, or a harness that does not build there) and about records whose
+determinism or cache check failed. Expect the cache warning on every commit
+from before PR #8 turned on `float_roundtrip`.
+
+Pull requests only read. `pull_request_target` is not used, actions are
+pinned by commit, and no checkout keeps its token.
 
 The page is attached to every publish run as the `trend-page` artifact, and
 every PR run attaches its own preview with the PR as the last point. Job
@@ -245,12 +266,13 @@ summaries carry a Markdown table of recent commits.
 commits of `main` too, one runner each, with the current harness copied into
 each old checkout (the harness is the instrument; the commit's own copy is
 used if the current one does not compile there). The first push to `main`,
-while `perf-data` does not exist, does this by itself for 30 commits (the most
-one run takes), so the trend starts with history: that reaches back past PR #4
-whether this change lands as one commit or as its own commits, and shows PR
-#8's QoR step. The current harness builds at all of them, with the frozen
-recipe of their era where needed (checked at `main`'s tip and at commits
-before PR #8 and before PR #4). It is a one-off of 31 jobs: those on PR #8's
-tables take about as long as a push, the earlier ones about 10 minutes. The
-publish path was tested from this branch into a throwaway `perf-data-test-*`
-branch (three commits, then an append), since deleted.
+while `perf-data` does not exist, does this by itself for `main`'s whole
+first-parent history, up to 60 commits, so the trend starts at the first
+commit and shows PR #4's merge (e214724) and PR #8's QoR step (84d116a),
+whether this change lands as one commit or as its own. The current harness
+builds at all of them, with the frozen recipe of their era where needed
+(checked at `main`'s tip and at commits before PR #8 and before PR #4). It is
+a one-off of about 45 jobs, ten at a time: about 20 on PR #8's tables, at
+1–1.5 hours each, and the rest about 10 minutes each, so about 3 hours in
+all. The publish path was tested from this branch into a throwaway
+`perf-data-test-*` branch (three commits, then an append), since deleted.

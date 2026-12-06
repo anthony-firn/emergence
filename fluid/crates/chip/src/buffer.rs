@@ -189,9 +189,10 @@ enum Item {
 }
 
 /// Split `level` (items with their loads) into consecutive groups of at
-/// most `max`, balanced around total / ⌈total / max⌉. Every group has at
-/// least two items when `max` is at least four times the largest item, so
-/// each level of the tree has at most half the items of the one below.
+/// most `max`, balanced around total / ⌈total / max⌉. When the level exceeds
+/// `max` and `max` is at least four times the largest item, every group has
+/// at least two items, so each level of the tree has at most half the items
+/// of the one below.
 fn partition(level: Vec<(Item, f64)>, max: f64) -> Vec<Vec<(Item, f64)>> {
     let total: f64 = level.iter().map(|x| x.1).sum();
     let target = total / (total / max).ceil().max(1.0);

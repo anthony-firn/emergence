@@ -10,6 +10,8 @@ on:
       - "fluid/crates/chip-fuzz/**"
       - "fluid/crates/semiconductor/**"
       - "fluid/projects/mini-cpu/mini8.v"
+      - "fluid/projects/mini-cpu/external/mini8_load.v"
+      - "web/cad/data/chip-corners.json"
       - "web/cad/data/tt_motor_controller.v"
       - "fluid/Cargo.lock"
       - ".github/workflows/fuzz.yml"
@@ -19,6 +21,8 @@ on:
       - "fluid/crates/chip-fuzz/**"
       - "fluid/crates/semiconductor/**"
       - "fluid/projects/mini-cpu/mini8.v"
+      - "fluid/projects/mini-cpu/external/mini8_load.v"
+      - "web/cad/data/chip-corners.json"
       - "web/cad/data/tt_motor_controller.v"
       - "fluid/Cargo.lock"
       - ".github/workflows/fuzz.yml"
@@ -56,3 +60,9 @@ jobs:
           # which can take most of the oracle's 60 s limit per call; do it here.
           cargo run --locked --profile test -p chip --example export_eda -- projects/mini-cpu/mini8.v "$RUNNER_TEMP/export-warmup"
           cargo run --locked --profile test -p chip-fuzz -- designs --seed 1 --cases 150 --oracle all
+      - name: The chip crate's tests (fan-out repair, timing against transistors; the library is cached above)
+        working-directory: fluid
+        run: cargo test --locked -p chip
+      - name: Random modules with fan-out repaired at 36 fF, so they get inverter trees (seed 1)
+        working-directory: fluid
+        run: cargo run --locked --profile test -p chip-fuzz -- designs --seed 1 --cases 150 --oracle all --max-load-ff 36

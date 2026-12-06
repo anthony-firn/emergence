@@ -32,7 +32,7 @@ fn bundled_designs_agree_with_their_netlists_on_random_sequences() {
 fn random_modules_agree_with_their_netlists() {
     quiet_panics();
     // CI's oracle campaign (fuzz.yml) and long local campaigns run more.
-    let r = design_campaign(SEED, 500, Features::ALL, None);
+    let r = design_campaign(SEED, 500, Features::ALL, None, &chip::buffer::Plan::default());
     println!("{:?}", r.stats);
     if let Some(f) = r.failure {
         panic!("[{}] {}\n{}", f.class, f.reason, f.minimal.module.render(Parens::Minimal));

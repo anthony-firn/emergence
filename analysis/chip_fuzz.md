@@ -128,7 +128,9 @@ generate different modules today.
 | Where | Seed | Options | Modules | Result |
 |---|---|---|---|---|
 | CI test, every PR | 1 | in process | 500 | no mismatch |
-| CI, every PR | 1 | `--oracle all` | 150 | no mismatch (18–27 s; whole job 1 min 40 s) |
+| CI, every PR | 1 | `--oracle all` | 150 | no mismatch (18–27 s; whole job 1 min 40 s); no module needs fan-out repair at the default 200 fF |
+| CI, every PR | 1 | `--oracle all --max-load-ff 36` | 150 | no mismatch; 36 modules get inverter trees (33 s locally) |
+| local | 1 | `--oracle all --max-load-ff 36`, a polarity mutant (the root inverter of odd-level trees dropped) | 4 | caught at case 4 (`cosim`); the default 200 fF campaign misses it |
 | local | 1\* | `--wide`, in process | 2561 | bug 1 at case 2562; then 10 000 without a mismatch |
 | local | 2 | in process | 20 000 | no mismatch (153 s, one core) |
 | local | 1 | `--wide`, in process | 10 000 | no mismatch |
@@ -257,6 +259,12 @@ is not re-tested here.
   or multiple faults.
 * Timing, glitches, power: the gate model is zero-delay and cycle-based;
   STA and power are not fuzzed.
+* Fan-out repair at its real 200 fF limit: generated modules are too small
+  to reach it, so CI fuzzes the inverter trees at 36 fF
+  (`--max-load-ff`, which `export_eda` also takes, so the netlist oracle
+  sees the same trees). 36 fF is about the floor: the repair needs a limit
+  of at least four input pins. `chip/tests/buffer.rs` adds a directed case,
+  a full adder's sum driving 64 pins.
 * Size: generated modules have at most 4 inputs, 3 registers, 4 wires, 3
   outputs and 16 cycles. A bug that needs a long sequence through a large
   state space is unlikely to be found (see mini8 above).
@@ -276,6 +284,7 @@ cargo run --release -p chip-fuzz -- mutants --design mini8 --seed 1 --mutants 30
 # with Icarus Verilog and Yosys on the PATH (CI installs them from apt):
 cargo build --release -p chip --example export_eda
 cargo run --release -p chip-fuzz -- designs --seed 7 --cases 5000 --oracle all
+cargo run --release -p chip-fuzz -- designs --seed 7 --cases 5000 --oracle all --max-load-ff 36
 ```
 
 A campaign prints its seed, the cases run and, on a failure, the minimal

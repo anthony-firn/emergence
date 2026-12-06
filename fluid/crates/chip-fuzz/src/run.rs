@@ -8,7 +8,8 @@ use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunne
 
 use chip::equiv::check;
 use chip::rtl::{parse, Module};
-use chip::synth::{synthesize, Netlist};
+use chip::buffer::{self, Plan};
+use chip::synth::{synthesize_unbuffered, Netlist};
 
 use crate::gen::{case, Case, Features, Parens};
 use crate::oracle::Oracle;
@@ -165,6 +166,8 @@ pub struct DesignStats {
     pub cycles: u64,
     pub cells: u64,
     pub oracle: u64,
+    /// Modules whose netlist needed fan-out repair (`chip::buffer`).
+    pub repaired: u64,
 }
 
 /// Exhaustive single-step check when input + state bits are at most this.
@@ -191,7 +194,7 @@ pub fn stimulus_of(c: &Case, m: &Module, force_reset: bool) -> Stimulus {
 }
 
 /// Every check on one generated case; `Err((class, report))` on a finding.
-pub fn check_case(c: &Case, oracle: Option<&Oracle>, stats: Option<&RefCell<DesignStats>>) -> Result<(), (String, String)> {
+pub fn check_case(c: &Case, oracle: Option<&Oracle>, plan: &Plan, stats: Option<&RefCell<DesignStats>>) -> Result<(), (String, String)> {
     let e = |class: &str| {
         let class = class.to_string();
         move |msg: String| (class, msg)
@@ -202,7 +205,8 @@ pub fn check_case(c: &Case, oracle: Option<&Oracle>, stats: Option<&RefCell<Desi
     if m != full {
         return Err(("parens".into(), "minimal and full parenthesisation parse differently".into()));
     }
-    let n = synthesize(&m).map_err(e("synth"))?;
+    // As chip::synth::synthesize_with does, keeping the repair's report.
+    let (n, fix) = buffer::repair(synthesize_unbuffered(&m).map_err(e("synth"))?, &buffer::PinCaps::model(), plan);
     let stim = stimulus_of(c, &m, false);
     if let Some(d) = cosim(&m, &n, &stim).map_err(e("rtl"))? {
         return Err(("cosim".into(), d.to_string()));
@@ -225,24 +229,25 @@ pub fn check_case(c: &Case, oracle: Option<&Oracle>, stats: Option<&RefCell<Desi
         s.cycles += stim.cycles.len() as u64;
         s.cells += (n.comb.insts.len() + n.flops.len()) as u64;
         s.oracle += oracle.is_some() as u64;
+        s.repaired += (fix.nets > 0) as u64;
     }
     Ok(())
 }
 
-fn checked(c: &Case, oracle: Option<&Oracle>) -> Result<(), (String, String)> {
+fn checked(c: &Case, oracle: Option<&Oracle>, plan: &Plan) -> Result<(), (String, String)> {
     QUIET.with(|q| q.set(true));
-    let r = catch_unwind(AssertUnwindSafe(|| check_case(c, oracle, None)));
+    let r = catch_unwind(AssertUnwindSafe(|| check_case(c, oracle, plan, None)));
     QUIET.with(|q| q.set(false));
     r.unwrap_or_else(|p| Err(("panic".into(), p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())))
 }
 
 /// The class of the failure `c` shows, if any (a panic is class `panic`).
-pub fn failure_class(c: &Case, oracle: Option<&Oracle>) -> Option<String> {
-    checked(c, oracle).err().map(|e| e.0)
+pub fn failure_class(c: &Case, oracle: Option<&Oracle>, plan: &Plan) -> Option<String> {
+    checked(c, oracle, plan).err().map(|e| e.0)
 }
 
-fn failure_reason(c: &Case, oracle: Option<&Oracle>) -> String {
-    checked(c, oracle).err().map(|(class, msg)| format!("[{class}] {msg}")).unwrap_or_default()
+fn failure_reason(c: &Case, oracle: Option<&Oracle>, plan: &Plan) -> String {
+    checked(c, oracle, plan).err().map(|(class, msg)| format!("[{class}] {msg}")).unwrap_or_default()
 }
 
 pub struct DesignReport {
@@ -250,16 +255,17 @@ pub struct DesignReport {
     pub failure: Option<Failure<Case>>,
 }
 
-/// Random modules, each synthesised and compared.
-pub fn design_campaign(seed: u64, cases: u32, features: Features, oracle: Option<&Oracle>) -> DesignReport {
+/// Random modules, each synthesised (with fan-out repair by `plan`) and
+/// compared.
+pub fn design_campaign(seed: u64, cases: u32, features: Features, oracle: Option<&Oracle>, plan: &Plan) -> DesignReport {
     let stats = RefCell::new(DesignStats::default());
     let shrink_ms = if oracle.is_some() { ORACLE_SHRINK_MS } else { 600_000 };
-    let (_, failure) = campaign(seed, cases, shrink_ms, &case(features), |c, searching| check_case(c, oracle, if searching { Some(&stats) } else { None }));
+    let (_, failure) = campaign(seed, cases, shrink_ms, &case(features), |c, searching| check_case(c, oracle, plan, if searching { Some(&stats) } else { None }));
     // Proptest's shrinking, then the reducer, keeping to the same class.
     let failure = failure.map(|f| {
         let budget = std::time::Duration::from_millis(shrink_ms as u64);
-        let minimal = reduce(f.minimal, budget, &|c| failure_class(c, oracle).as_deref() == Some(f.class.as_str()));
-        let reason = failure_reason(&minimal, oracle);
+        let minimal = reduce(f.minimal, budget, &|c| failure_class(c, oracle, plan).as_deref() == Some(f.class.as_str()));
+        let reason = failure_reason(&minimal, oracle, plan);
         Failure { minimal, reason, ..f }
     });
     DesignReport { stats: stats.into_inner(), failure }

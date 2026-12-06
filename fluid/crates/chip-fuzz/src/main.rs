@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! chip-fuzz stimulus [--seed S] [--cases N] [--cycles C] [--design NAME] [--from-reset] [--reset-one-in K]
-//! chip-fuzz designs  [--seed S] [--cases N] [--oracle icarus,yosys,netlist|both|all] [--no-params] [--no-wide-literals] [--no-case-exprs] [--no-negated-ops] [--wide]
+//! chip-fuzz designs  [--seed S] [--cases N] [--oracle icarus,yosys,netlist|both|all] [--no-params] [--no-wide-literals] [--no-case-exprs] [--no-negated-ops] [--wide] [--max-load-ff F]
 //! chip-fuzz mutants  [--seed S] [--cases N] [--cycles C] [--design NAME] [--mutants M] [--threads T] [--from-reset] [--reset-one-in K] [--no-shrink]
 //! ```
 
@@ -77,6 +77,9 @@ fn stimulus(a: &Args) -> bool {
 fn designs(a: &Args) -> bool {
     let (seed, cases) = (a.get("--seed", 1u64), a.get("--cases", 1000u32));
     let features = Features { params: !a.flag("--no-params"), wide_literals: !a.flag("--no-wide-literals"), case_expr_labels: !a.flag("--no-case-exprs"), wide: a.flag("--wide"), negated_ops: !a.flag("--no-negated-ops") };
+    // A lower fan-out limit, so that random modules need inverter trees.
+    let ff = a.str("--max-load-ff").map(|v| v.parse::<f64>().unwrap_or_else(|_| die("--max-load-ff needs a number of fF")));
+    let plan = ff.map(chip::buffer::Plan::with_max_load_ff).unwrap_or_default();
     let oracle_name = a.str("--oracle");
     let oracle = oracle_name.as_deref().map(|o| {
         let o = o.replace("all", "icarus,yosys,netlist").replace("both", "icarus,yosys");
@@ -84,18 +87,22 @@ fn designs(a: &Args) -> bool {
         if parts.iter().any(|p| !matches!(*p, "icarus" | "yosys" | "netlist")) {
             die("--oracle takes a list of icarus, yosys, netlist (or both = icarus,yosys; all)");
         }
-        Oracle::new(parts.contains(&"icarus"), parts.contains(&"yosys"), parts.contains(&"netlist")).unwrap_or_else(|e| die(&e))
+        let mut o = Oracle::new(parts.contains(&"icarus"), parts.contains(&"yosys"), parts.contains(&"netlist")).unwrap_or_else(|e| die(&e));
+        o.max_load_ff = ff;
+        o
     });
     let t = std::time::Instant::now();
-    let r = design_campaign(seed, cases, features, oracle.as_ref());
+    let r = design_campaign(seed, cases, features, oracle.as_ref(), &plan);
     let s = &r.stats;
     println!(
-        "designs: seed {seed}, {} modules passed ({} sequential, {} also checked exhaustively, {} against {}), {} cycles, {:.0} cells per module, {:.1} s; {features:?}",
+        "designs: seed {seed}, {} modules passed ({} sequential, {} also checked exhaustively, {} against {}, {} with fan-out repaired at {:.0} fF), {} cycles, {:.0} cells per module, {:.1} s; {features:?}",
         s.cases,
         s.sequential,
         s.exhaustive,
         s.oracle,
         oracle_name.as_deref().unwrap_or("no external oracle"),
+        s.repaired,
+        plan.max_load * 1e15,
         s.cycles,
         s.cells as f64 / s.cases.max(1) as f64,
         t.elapsed().as_secs_f64()

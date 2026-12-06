@@ -30,6 +30,9 @@ pub struct Oracle {
     pub yosys: bool,
     /// The `export_eda` example, when Emergence's netlist is simulated.
     pub netlist: Option<PathBuf>,
+    /// The fan-out repair limit (fF) given to `export_eda`, as the campaign's
+    /// `Plan::with_max_load_ff`; `None` for the default.
+    pub max_load_ff: Option<f64>,
     dir: PathBuf,
     simcells: Option<PathBuf>,
 }
@@ -63,7 +66,7 @@ impl Oracle {
             let dat = run("yosys-config", &["--datdir"]).map(|s| s.trim().to_string()).unwrap_or_else(|_| "/usr/share/yosys".into());
             simcells = Some(Path::new(&dat).join("simcells.v"));
         }
-        Ok(Oracle { icarus, yosys, netlist, dir: scratch_dir()?, simcells })
+        Ok(Oracle { icarus, yosys, netlist, max_load_ff: None, dir: scratch_dir()?, simcells })
     }
 
     fn path(&self, f: &str) -> String {
@@ -86,7 +89,14 @@ impl Oracle {
         }
         if let Some(exe) = &self.netlist {
             let out = self.path("emg");
-            run(&exe.to_string_lossy(), &[&self.path("dut.v"), &out]).map_err(|e| ("oracle-error", format!("export_eda: {e}")))?;
+            // The same fan-out repair as the in-process netlist: the same
+            // number, printed exactly (shortest round trip), the same plan.
+            let mut args = vec![self.path("dut.v"), out.clone()];
+            if let Some(ff) = self.max_load_ff {
+                args.extend(["--max-load-ff".into(), format!("{ff}")]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run(&exe.to_string_lossy(), &args).map_err(|e| ("oracle-error", format!("export_eda: {e}")))?;
             sims.push(("netlist", vec!["-DEMG_INIT=$random".into()], vec![format!("{out}/{}_emergence.v", m.name), format!("{out}/emergence_cells.v")]));
         }
         if self.yosys {

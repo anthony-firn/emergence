@@ -26,7 +26,8 @@ CELLS = os.path.join(B, "emergence_cells.v")
 ELIB = os.path.join(B, "emergence_1v20_300k.lib")
 NLIB = os.path.join(B, "emergence_1v20_300k_narrow.lib")
 ADD8 = os.path.join(HERE, "add8.v")
-# tt-mini8's loadable CPU, which needs fan-out repair (chip::buffer).
+# The loadable variant of mini8 from the author's tt-mini8 project, which
+# needs fan-out repair (chip::buffer).
 LOAD = os.path.join(HERE, "mini8_load.v")
 # Port values after each edge: reset, then Fibonacci mod 256 every 9 cycles.
 FIB = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 121]
@@ -280,9 +281,11 @@ def sta():
 
 
 def load():
-    """mini8_load after fan-out repair: Yosys proves it equal to its RTL, three
-    tree inverters made pass-through (a polarity error) must fail the proof,
-    and OpenSTA times it on the same tables as chip::sta's worst slew."""
+    """mini8_load after fan-out repair: Yosys proves it equal to its RTL (the
+    strict proof fails the run otherwise), each of three tree inverters made
+    pass-through (a polarity error) must leave the proof with unproven cells
+    (the run fails otherwise), and OpenSTA times it on the same tables as
+    chip::sta's worst slew."""
     run(["cargo", "run", "-q", "--release", "-p", "chip", "--example", "export_eda", "--", LOAD, B], cwd=FLUID)
     shutil.copy(os.path.join(B, "mini8_load_emergence_sta.txt"), os.path.join(R, "mini8_load_emergence_sta.txt"))
     gate = os.path.join(B, "mini8_load_emergence.v")
@@ -300,7 +303,9 @@ def load():
         path = os.path.join(B, "mutant_load.v")
         open(path, "w").write("\n".join(mut) + "\n")
         caught += prove(path, "mutant_load", rtl=LOAD, top="mini8_load")[2] > 0
-    rows.append([f"3 of {len(tree)} tree inverters made pass-through", f"{caught} of 3 caught"])
+    if caught < 3:
+        sys.exit(f"only {caught} of 3 tree-inverter mutants left the proof unproven")
+    rows.append([f"3 of {len(tree)} tree inverters made pass-through", f"{caught} of 3 leave unproven cells"])
     tool = shutil.which("sta") or shutil.which("openroad") or sys.exit("no OpenSTA (sta or openroad) on PATH")
     env = dict(os.environ, LIB=ELIB, NETLIST=gate, TOP="mini8_load")
     out = run([tool, "-no_init", "-exit", os.path.join(HERE, "sta.tcl")], env=env)

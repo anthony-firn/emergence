@@ -1,10 +1,12 @@
 //! Hand a design and its cells to open-source EDA tools (Yosys, Icarus
 //! Verilog, OpenSTA), so the flow can be checked by tools it does not share
-//! code with: `cargo run -p chip --release --example export_eda -- design.v outdir [narrow]`.
+//! code with: `cargo run -p chip --release --example export_eda -- design.v outdir [narrow] [--max-load-ff F]`.
 //!
 //! The library is the flow's own (`chip::library`). `narrow` characterises
 //! the cells instead on the flow's earlier grid, which stopped at 12 fF and
-//! 350 ps, to show what clamping there did (`_narrow` file names). Writes, at
+//! 350 ps, to show what clamping there did (`_narrow` file names).
+//! `--max-load-ff` repairs fan-out at another load limit (`chip::buffer`),
+//! as `chip-fuzz --max-load-ff` does to fuzz the trees. Writes, at
 //! the nominal corner (1.2 V, 300 K):
 //! * `<top>_emergence.v`: the synthesized gate netlist, structural, on `EMG_*` cells;
 //! * `emergence_cells.v`: behavioural models of those cells;
@@ -172,17 +174,29 @@ fn narrow_library() -> library::CellLib {
 }
 
 fn main() {
-    let narrow = std::env::args().nth(3).as_deref() == Some("narrow");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let plan = match args.iter().position(|a| a == "--max-load-ff") {
+        Some(i) => {
+            let ff: f64 = args.get(i + 1).and_then(|v| v.parse().ok()).expect("--max-load-ff needs a number of fF");
+            args.drain(i..i + 2);
+            buffer::Plan::with_max_load_ff(ff)
+        }
+        None => buffer::Plan::default(),
+    };
+    let narrow = args.get(2).map(String::as_str) == Some("narrow");
     let tag = if narrow { "_narrow" } else { "" };
-    let path = std::env::args().nth(1).expect("Verilog file");
-    let dir = std::path::PathBuf::from(std::env::args().nth(2).expect("output directory"));
+    let path = args.first().expect("Verilog file").clone();
+    let dir = std::path::PathBuf::from(args.get(1).expect("output directory"));
     std::fs::create_dir_all(&dir).unwrap();
     let m = rtl::parse(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{e}"));
     // As synth::synthesize does, keeping the repair's report. Tree inverters
     // drive the nets numbered from the unrepaired netlist's count on.
     let raw = synth::synthesize_unbuffered(&m).unwrap_or_else(|e| panic!("{e}"));
     let tree_nets = raw.comb.n_nets;
-    let (n, fix) = buffer::repair(raw, &buffer::PinCaps::model(), &buffer::Plan::default());
+    let (n, fix) = buffer::repair(raw, &buffer::PinCaps::model(), &plan);
+    if let Some(w) = fix.warning(&plan) {
+        eprintln!("{w}");
+    }
     let top = n.name.clone();
 
     // Net names: module input bits, register bits (as in the RTL), ties, then emg_n<id>.
@@ -249,7 +263,7 @@ fn main() {
     let cert = lib.comb.cells.iter().flat_map(|c| c.outs.iter().flatten()).map(|p| p.rise.cert_error.max(p.fall.cert_error)).fold(0.0, f64::max);
     let mut r = format!("design {top}\ncells {:?}\ntransistors {}\n", n.cells(), n.transistors());
     if fix.nets > 0 {
-        let _ = writeln!(r, "fanout_repair nets {} inverters {} depth {} tree_nets_from emg_n{tree_nets}", fix.nets, fix.inverters, fix.depth);
+        let _ = writeln!(r, "fanout_repair nets {} inverters {} depth {} one_sink_subnets {} tree_nets_from emg_n{tree_nets}", fix.nets, fix.inverters, fix.depth, fix.one_sink_subnets);
     }
     let _ = writeln!(r, "constraints period_ps {:.1} clock_slew_ps {:.1} input_slew_ps {:.1} input_delay_ps {:.1} output_delay_ps {:.1} output_load_ff {:.1} wire_ff_per_fanout {:.1}", c.period * 1e12, c.clock_slew * 1e12, c.input_slew * 1e12, c.input_delay * 1e12, c.output_delay * 1e12, c.output_load * 1e15, c.wire_cap * 1e15);
     let _ = writeln!(r, "min_period_worst_slew_ps {:.2} (endpoint {})", tw.min_period * 1e12, tw.endpoint);

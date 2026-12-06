@@ -1,8 +1,9 @@
-// Copied unchanged below this header from tt-mini8 (src/mini8_load.v at
-// commit c1e7749, github.com/anthony-firn/tt-mini8), Copyright 2026 Anthony
-// Firn, licensed under the Apache License, Version 2.0 (LICENSE at the root of
-// this repository). Here it is a test input for chip::buffer: synthesis loads
-// 29 of its nets beyond the cell tables (analysis/chip.md, fan-out repair).
+// Copied from github.com/anthony-firn/tt-mini8, commit c1e7749, Apache-2.0:
+// src/mini8_load.v, unchanged below this header. It is the author's Tiny
+// Tapeout version of mini8 (Copyright 2026 Anthony Firn), under the same
+// license as this repository (LICENSE at its root).
+// Here it is a test input for chip::buffer: synthesis loads 29 of its nets
+// beyond the cell tables (analysis/chip.md, fan-out repair).
 //
 // mini8_load: mini8 with its ROM replaced by a 16-word program memory
 // that is written through the pins. The instructions, their encodings and

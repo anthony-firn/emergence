@@ -24,6 +24,11 @@ with `<checkout>`; numerical results were left unchanged.
   experiments described alongside them. They are not substitutes for their
   stated exact/published validation checks.
 
+* `fluid/projects/mini-cpu/external/mini8_load.v`: copied unchanged from
+  `src/mini8_load.v` of [tt-mini8](https://github.com/anthony-firn/tt-mini8)
+  (commit `c1e7749`, Apache-2.0), the author's Tiny Tapeout version of
+  mini8; a test input for fan-out repair (`analysis/chip.md`).
+
 Mie coefficients follow Bohren & Huffman (1983) and Wiscombe (1980); optical
 constants in the browser demo follow the source comments in
 `fluid/crates/emergence-web/src/lib.rs`. Fluid and engineering material

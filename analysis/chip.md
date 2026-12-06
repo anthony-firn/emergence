@@ -138,15 +138,17 @@ accumulator ALU gains 15 %).
 **Fan-out repair** (`chip::buffer`). Synthesis shares logic freely, so one
 decoded select or inverted reset can drive hundreds of pins, beyond the
 tables' 250 fF load axis (§4), where the flow refuses to time it. After
-synthesis and cone resynthesis, every net driven by a cell or a flip-flop
-whose load exceeds **200 fF** is split into a tree of inverters, as
-OpenROAD's `repair_design` does for maximum capacitance. The library has no
-buffer cell, and a buffer would be two inverters anyway, so the tree uses
-the characterised inverter and needs no new characterisation. It is
-polarity-aware:
+synthesis and cone resynthesis, the cell and flip-flop inputs on every net
+driven by a cell or a flip-flop whose load exceeds **200 fF** are split off
+into a tree of inverters, as OpenROAD's `repair_design` does for maximum
+capacitance. The library has no buffer cell, and a buffer would be two
+inverters anyway, so the tree uses the characterised inverter and needs no
+new characterisation. It is polarity-aware:
 
 * the sinks are grouped, in netlist order, into subnets of at most 200 fF,
-  each driven by an inverter;
+  each driven by an inverter. Each group aims at the load still ungrouped
+  divided by the subnets it still needs, so the last group is not a small
+  remainder;
 * those inverters' inputs need the complement and are grouped again while
   they exceed 200 fF;
 * the top level connects to the driver directly, or through one more
@@ -160,34 +162,63 @@ The threshold, 200 fF, is 80 % of the load axis. Loads are estimated as
 `chip::sta` computes them, with 1 fF of wire per connection and 5 fF per
 output port. Pin capacitances come from the device model and do not change
 with supply or temperature. The margin is for the wire estimate: the
-smallest pin is 2.58 fF, so a net within 200 fF has at most 55 connections
-and stays inside the table up to 1.89 fF of wire per connection, above the
-mini-cpu project's 1 fF ± 50 %. Module inputs are left alone, since the STA
-drives them ideally with a fixed slew whatever their load. Output ports stay
-on their driver's net, and the clock is not repaired (below).
+smallest pin is 2.58 fF, so a net within 200 fF has at most 55 connections.
+Its load stays inside the load axis up to 1.89 fF of wire per connection,
+above the mini-cpu project's 1 fF ± 50 %. That figure covers the load axis
+only; slews are not repaired, and a slow edge can leave the 2 ns slew axis
+first (below).
+
+What the repair leaves alone:
+
+* **Module inputs.** The STA drives them ideally, with a fixed 80 ps slew
+  whatever their load.
+* **Output ports.** They stay on their driver's net (an output register's
+  port is its Q), so a net loaded mainly by output ports can stay over
+  200 fF. The repair lists such nets, `report` and `export_eda` print a
+  warning, and the STA refuses the net if it leaves the tables.
+* **The clock** (below).
 
 mini8's most loaded net, the inverted reset at 186 fF, is under the
 threshold. Its netlist and every number above are unchanged, bit for bit.
-tt-mini8's loadable CPU (`projects/mini-cpu/external/mini8_load.v`, the ROM
-replaced by a 16-word program memory written through the pins) is a design
-that needs repair. At 1.2 V, 300 K and 1 fF wires:
+The loadable variant of mini8 from the author's
+[tt-mini8](https://github.com/anthony-firn/tt-mini8) project
+(`projects/mini-cpu/external/mini8_load.v`, copied at commit `c1e7749`)
+needs repair: its ROM is
+replaced by a 16-word program memory written through the pins. At 1.2 V,
+300 K and 1 fF wires:
 
 | mini8_load | unrepaired | repaired |
 |---|---|---|
 | lookups outside the tables | 152 cell arcs and 4 clock-to-Q, on 29 nets | **0** |
-| largest load, largest slew | 883.6 fF, 1.66 ns | 193.2 fF, 1.18 ns |
-| nets split, inverters added | | 32 nets (29 beyond 250 fF, 3 between 200 and 250 fF), 140 inverters, 2 deep |
-| transistors | 39 686 | 39 966 (+0.7 %) |
-| fmax, latest-arrival slew | 214 MHz, not valid (clamped) | 230 MHz |
-| fmax, worst slew (as OpenSTA) | 198 MHz, not valid (clamped) | 225 MHz; OpenSTA 4453.2 ps against 4453.6 ps |
+| largest load, largest slew (driven nets) | 883.6 fF, 1.66 ns | 196.8 fF, 1.18 ns |
+| nets split, inverters added | | 32 nets (29 beyond 250 fF, 3 between 200 and 250 fF), 125 inverters, 2 deep, no subnet with a single sink |
+| transistors | 39 686 | 39 936 (+0.6 %) |
+| fmax, latest-arrival slew | 214 MHz, not valid (refused) | 230 MHz |
+| fmax, worst slew (as OpenSTA) | 198 MHz, not valid (refused) | 223 MHz; OpenSTA 4486.0 ps against 4486.4 ps |
 | equivalence | sampled, 20 000 points | sampled, 20 000 points; **proven** by Yosys (267 of 267) |
 
-All nine corners stay inside the tables at 1.5 fF of wire per connection
-(`emergence-web`'s `browser_chip_flow_times_a_design_that_needs_fanout_repair`).
-Yosys's proof catches each of three tree inverters made pass-through, which
-are polarity errors (`external/run.py load`). The repaired design is faster
-than the clamped numbers claimed. Its first stages now drive a few
-femtofarads instead of 884 fF.
+Balancing the groups removed the 14 single-sink subnets and 15 inverters
+that a fixed target left. With fuller subnets, the worst-slew period is
+33 ps (0.7 %) longer.
+
+Yosys's proof leaves cells unproven for each of three tree inverters made
+pass-through, which are polarity errors (`external/run.py load`). The
+repaired design is faster than the invalid clamped estimate: its first
+stages now drive a few femtofarads instead of 884 fF.
+
+**Wire limit at all nine corners.** With the committed corner libraries,
+mini8_load is accepted at all nine corners up to **1.535 fF** of wire per
+connection, under either slew convention. That includes the 1.5 fF top of
+the project's band, checked by `emergence-web`'s
+`browser_chip_flow_times_a_design_that_needs_fanout_repair`. At 1.5 fF its
+largest slew at 1.08 V and 425 K is 1983.6 ps, 16 ps inside the 2 ns axis.
+Above 1.535 fF that corner refuses it for slew. The cause is an original
+NOR2 driving 49 pins, 175 fF at 1 fF of wire: under the threshold, so not
+repaired. A per-cell, slew-aware limit would cover it.
+
+The unrepaired module inputs carry more than any driven net: `load` 884 fF,
+`rst` and `wen` 691 fF each. `chip::sta` and OpenSTA both time them with an
+ideal 80 ps slew.
 
 ## 4. Clocked static timing, against transistors
 
@@ -344,19 +375,26 @@ context (`projects/mini-cpu/external/run.py`):
   parasitic extraction or DRC/LVS. Wires are a capacitance per
   connection.
 * **Ideal clock.** No skew and no clock tree, and one clock domain. Fan-out
-  repair leaves the clock out: mini8_load's 247 flip-flops put 1.9 pF on
-  it, which a real clock tree would split, with a skew this flow does not
-  model.
+  repair leaves the clock out. mini8_load's 247 flip-flops put 1.9 pF of
+  clock pins on it (2.16 pF with 1 fF of wire per pin). A real clock tree
+  would split that, with a skew this flow does not model.
 * **Synthesis is basic.** No carry-lookahead or carry-select adders, no
   retiming, no technology-independent optimisation beyond 6-input cones,
   and no sizing (one drive strength per cell).
-* **Fan-out repair is for load, not speed.** It splits nets over 200 fF
-  and nothing else. It does not move critical sinks closer to the driver,
-  repair slow slews or buffer long wires. With no placement, the subnets are
-  grouped in netlist order and the wire load is the per-connection
-  estimate. Module inputs are not buffered: the STA drives them ideally.
+* **Fan-out repair is for load, not speed.** It splits the cell and
+  flip-flop inputs off nets over 200 fF, and nothing else.
+  * It does not move critical sinks closer to the driver.
+  * It does not repair slow slews or buffer long wires.
+  * With no placement, the subnets are grouped in netlist order, and the
+    wire load is the per-connection estimate.
+  * Module inputs are not buffered: the STA drives them ideally (mini8_load's
+    `load` input carries 884 fF).
+  * Output ports stay on their net, which can then stay over 200 fF; the
+    repair warns.
 * **The tables end at 250 fF and 2 ns.** Fan-out repair keeps loads inside
-  them for wire loads up to 1.89 fF per connection; slews are not repaired.
+  the load axis for wire loads up to 1.89 fF per connection. Slews are not
+  repaired: mini8_load leaves the slew axis at 1.08 V and 425 K above
+  1.535 fF.
   The flow refuses a design with a lookup beyond the tables at any corner,
   with the count and the largest load and slew; it does not time it by
   clamping.

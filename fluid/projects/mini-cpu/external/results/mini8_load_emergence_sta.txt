@@ -1,16 +1,16 @@
 design mini8_load
-cells {"DFF": 247, "FA": 14, "INV": 312, "NAND2": 8434, "NOR2": 72, "XOR2": 16}
-transistors 39966
-fanout_repair nets 32 inverters 140 depth 2 tree_nets_from emg_n8982
+cells {"DFF": 247, "FA": 14, "INV": 297, "NAND2": 8434, "NOR2": 72, "XOR2": 16}
+transistors 39936
+fanout_repair nets 32 inverters 125 depth 2 one_sink_subnets 0 tree_nets_from emg_n8982
 constraints period_ps 2500.0 clock_slew_ps 80.0 input_slew_ps 80.0 input_delay_ps 100.0 output_delay_ps 0.0 output_load_ff 5.0 wire_ff_per_fanout 1.0
-min_period_worst_slew_ps 4453.59 (endpoint acc[7] (setup))
-min_period_ps 4356.28
-min_period_certificate_ps 235.85
-setup_slack_ps -1856.28
+min_period_worst_slew_ps 4486.42 (endpoint zero (setup))
+min_period_ps 4351.82
+min_period_certificate_ps 235.52
+setup_slack_ps -1851.82
 hold_slack_ps 189.34
 endpoint zero (setup)
 lookups_outside_tables 0 nets_outside_load 0 nets_outside_slew 0
-outside_cell_arcs load 0 (largest 193.2 fF, table 1–250 fF); slew 0 (largest 1177.3 ps, table 15–2000 ps)
+outside_cell_arcs load 0 (largest 196.8 fF, table 1–250 fF); slew 0 (largest 1177.3 ps, table 15–2000 ps)
 outside_clock_to_q load 0 (largest 128.2 fF, table 1–250 fF); slew 0 (largest 80 ps, table 20–200 ps)
 worst_held_out_delay_error_pct 7.03
 critical_path (cell edge arrival_ps net)
@@ -18,42 +18,42 @@ critical_path (cell edge arrival_ps net)
   INV fall 141.12 emg_n8987
   INV rise 489.02 emg_n8985
   INV fall 586.20 emg_n261
-  INV rise 648.92 emg_n8998
-  INV fall 1003.25 emg_n8996
-  NAND2 rise 1118.86 emg_n6566
-  NAND2 fall 1184.36 emg_n6567
-  NAND2 rise 1227.26 emg_n6602
-  NAND2 fall 1273.93 emg_n6603
-  NAND2 rise 1312.81 emg_n6638
-  NAND2 fall 1358.82 emg_n6639
-  NAND2 rise 1397.59 emg_n6674
-  NAND2 fall 1514.24 emg_n6675
-  NOR2 rise 2048.10 emg_n6741
-  INV fall 2631.23 emg_n6742
-  NAND2 rise 2733.12 emg_n6798
-  NAND2 fall 2855.08 emg_n6799
-  INV rise 2926.03 emg_n6848
-  NOR2 fall 2970.30 emg_n6858
-  INV rise 3007.38 emg_n6859
-  FA rise 3100.05 emg_n6861
-  FA rise 3196.30 emg_n6863
-  FA rise 3292.55 emg_n6865
-  FA rise 3388.80 emg_n6867
-  FA rise 3485.05 emg_n6869
-  FA rise 3581.30 emg_n6871
-  FA fall 3657.77 emg_n6872
-  NAND2 rise 3696.51 emg_n6990
-  NAND2 fall 3738.61 emg_n6992
-  NAND2 rise 3777.79 emg_n7015
-  NAND2 fall 3823.84 emg_n7016
-  NAND2 rise 3862.63 emg_n7039
-  NAND2 fall 3908.61 emg_n7040
-  NAND2 rise 3947.39 emg_n7063
-  NAND2 fall 4005.17 emg_n7064
-  NOR2 rise 4055.11 emg_n7077
-  NAND2 fall 4105.67 emg_n7102
-  NAND2 rise 4141.68 emg_n7104
-  NAND2 fall 4182.92 emg_n8273
-  NAND2 rise 4221.93 emg_n8274
-  NAND2 fall 4264.11 emg_n8960
-  INV rise 4299.02 emg_n8961
+  INV rise 639.76 emg_n8997
+  INV fall 997.34 emg_n8996
+  NAND2 rise 1114.03 emg_n6566
+  NAND2 fall 1179.80 emg_n6567
+  NAND2 rise 1222.78 emg_n6602
+  NAND2 fall 1269.47 emg_n6603
+  NAND2 rise 1308.36 emg_n6638
+  NAND2 fall 1354.36 emg_n6639
+  NAND2 rise 1393.14 emg_n6674
+  NAND2 fall 1509.79 emg_n6675
+  NOR2 rise 2043.65 emg_n6741
+  INV fall 2626.78 emg_n6742
+  NAND2 rise 2728.67 emg_n6798
+  NAND2 fall 2850.62 emg_n6799
+  INV rise 2921.57 emg_n6848
+  NOR2 fall 2965.85 emg_n6858
+  INV rise 3002.93 emg_n6859
+  FA rise 3095.60 emg_n6861
+  FA rise 3191.85 emg_n6863
+  FA rise 3288.10 emg_n6865
+  FA rise 3384.35 emg_n6867
+  FA rise 3480.60 emg_n6869
+  FA rise 3576.85 emg_n6871
+  FA fall 3653.32 emg_n6872
+  NAND2 rise 3692.05 emg_n6990
+  NAND2 fall 3734.16 emg_n6992
+  NAND2 rise 3773.34 emg_n7015
+  NAND2 fall 3819.39 emg_n7016
+  NAND2 rise 3858.18 emg_n7039
+  NAND2 fall 3904.16 emg_n7040
+  NAND2 rise 3942.94 emg_n7063
+  NAND2 fall 4000.71 emg_n7064
+  NOR2 rise 4050.66 emg_n7077
+  NAND2 fall 4101.22 emg_n7102
+  NAND2 rise 4137.23 emg_n7104
+  NAND2 fall 4178.47 emg_n8273
+  NAND2 rise 4217.48 emg_n8274
+  NAND2 fall 4259.65 emg_n8960
+  INV rise 4294.57 emg_n8961

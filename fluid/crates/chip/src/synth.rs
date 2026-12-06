@@ -770,11 +770,17 @@ impl Netlist {
     }
 }
 
-/// Synthesize a parsed module, then split every net loaded beyond
-/// `buffer::MAX_LOAD` into an inverter tree (`chip::buffer`).
+/// Synthesize a parsed module, then repair fan-out beyond
+/// `buffer::MAX_LOAD` with inverter trees (`chip::buffer`).
 pub fn synthesize(m: &Module) -> Result<Netlist, String> {
+    synthesize_with(m, &crate::buffer::Plan::default())
+}
+
+/// `synthesize` with another fan-out repair plan (a lower load limit, to
+/// fuzz the trees).
+pub fn synthesize_with(m: &Module, plan: &crate::buffer::Plan) -> Result<Netlist, String> {
     let n = synthesize_unbuffered(m)?;
-    Ok(crate::buffer::repair(n, &crate::buffer::PinCaps::model(), &crate::buffer::Plan::default()).0)
+    Ok(crate::buffer::repair(n, &crate::buffer::PinCaps::model(), plan).0)
 }
 
 /// Synthesize a parsed module without fan-out repair: nets may load their

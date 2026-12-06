@@ -680,10 +680,11 @@ mod tests {
             assert!(r["critical"]["stages"].as_array().unwrap().len() > 1);
         });
     }
-    // tt-mini8's loadable CPU loads 29 nets beyond the cell tables, so the
-    // flow refuses it unrepaired. With fan-out repair (chip::buffer) every
-    // lookup is inside the tables at all nine corners, here at the top of
-    // the mini-cpu project's wire band, 1.5 fF per connection.
+    // The loadable variant of mini8 from the author's tt-mini8 project loads
+    // 29 nets beyond the cell tables, so the flow refuses it unrepaired. With
+    // fan-out repair (chip::buffer) every lookup is inside the tables at all
+    // nine corners, here at the top of the mini-cpu project's wire band,
+    // 1.5 fF per connection (it is accepted up to 1.535 fF; analysis/chip.md).
     #[test]
     fn browser_chip_flow_times_a_design_that_needs_fanout_repair() {
         small_pool(|| {

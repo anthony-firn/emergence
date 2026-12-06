@@ -12,7 +12,19 @@ fn main() {
     let eq = equiv::check(&m, &n, 20_000).unwrap();
     println!("{}: {:?}, {} transistors; equivalence on {} points{}: {}", n.name, n.cells(), n.transistors(), eq.points, if eq.exhaustive { " (all)" } else { "" }, if eq.mismatch.is_none() { "ok" } else { "MISMATCH" });
     if fix.nets > 0 {
-        println!("fan-out repair: {} nets over {:.0} fF split by {} inverters (up to {} deep); largest load {:.1} fF before, {:.1} fF after", fix.nets, buffer::MAX_LOAD * 1e15, fix.inverters, fix.depth, fix.max_load_before * 1e15, fix.max_load_after * 1e15);
+        println!(
+            "fan-out repair: {} nets over {:.0} fF split by {} inverters (up to {} deep, {} one-sink subnets); largest load {:.1} fF before, {:.1} fF after",
+            fix.nets,
+            buffer::MAX_LOAD * 1e15,
+            fix.inverters,
+            fix.depth,
+            fix.one_sink_subnets,
+            fix.max_load_before * 1e15,
+            fix.max_load_after * 1e15
+        );
+    }
+    if let Some(w) = fix.warning(&buffer::Plan::default()) {
+        println!("{w}");
     }
     let t0 = std::time::Instant::now();
     let lib = library::at(Corner::NOMINAL).unwrap();

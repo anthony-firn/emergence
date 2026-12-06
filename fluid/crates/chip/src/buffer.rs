@@ -4,17 +4,18 @@
 //! The NLDM tables stop at 250 fF (`library::LOADS`). Beyond that a lookup
 //! clamps, `chip::sta` counts it as outside, and `chip::corners` refuses the
 //! design. Synthesis shares logic freely, so one decoded select or inverted
-//! reset can drive hundreds of pins: tt-mini8's loadable CPU
-//! (`projects/mini-cpu/external/mini8_load.v`) has 29 nets past the axis,
-//! the largest at 884 fF. So after synthesis, and after cone resynthesis,
-//! every net driven by a cell or a flip-flop whose load exceeds `MAX_LOAD`
-//! is split, as OpenROAD's `repair_design` does for maximum capacitance.
+//! reset can drive hundreds of pins: the loadable variant of mini8 from the
+//! author's tt-mini8 project (`projects/mini-cpu/external/mini8_load.v`) has
+//! 29 nets past the axis, the largest at 884 fF. So after synthesis, and
+//! after cone resynthesis, the cell and flip-flop inputs on every net driven
+//! by a cell or a flip-flop whose load exceeds `MAX_LOAD` are split off into
+//! a tree, as OpenROAD's `repair_design` does for maximum capacitance.
 //! The library has no buffer cell; a buffer would be two inverters anyway,
 //! so the tree is built from the characterised inverter and needs no new
 //! characterisation.
 //!
 //! The tree is polarity-aware. The sinks are grouped, in netlist order, into
-//! subnets of at most `MAX_LOAD`, each driven by an inverter. Those
+//! balanced subnets of at most `MAX_LOAD`, each driven by an inverter. Those
 //! inverters' inputs need the complement and are the next level's sinks,
 //! grouped again while they exceed `MAX_LOAD`. When a level fits on one net,
 //! it connects to the driver if it needs the driver's polarity, or else
@@ -34,7 +35,10 @@
 //!   load), so their load belongs to the driver outside the module;
 //! * tie nets, which never switch;
 //! * output ports, which stay on the net that drives them (an output
-//!   register's port is its Q), with their load counted at the tree's root;
+//!   register's port is its Q), with their load counted at the tree's root.
+//!   A net loaded mainly by output ports can therefore stay over `MAX_LOAD`;
+//!   `Report::over` lists every such net, and the STA refuses it if it
+//!   leaves the tables;
 //! * the clock, which is ideal: it is not a net of the netlist, and has no
 //!   tree and no skew.
 
@@ -47,8 +51,10 @@ use crate::synth::Netlist;
 /// Largest load (F) a net may drive after repair: 80 % of the tables' 250 fF
 /// load axis. The margin is for the wire estimate. The smallest input pin is
 /// 2.58 fF (INV, NAND2, NOR2), so a net within `MAX_LOAD` at `PLAN_WIRE_CAP`
-/// has at most 55 connections. It stays inside the tables up to 1.89 fF of
-/// wire per connection (`wire_cap_limit`), above the project's 1 fF ± 50 %.
+/// has at most 55 connections. Its load stays inside the tables' load axis
+/// up to 1.89 fF of wire per connection (`wire_cap_limit`), above the
+/// project's 1 fF ± 50 %. That is the load axis only: a slow edge can still
+/// leave the 2 ns slew axis first (`analysis/chip.md`).
 pub const MAX_LOAD: f64 = 200e-15;
 /// Wire capacitance per connection (F) the plan assumes: what
 /// `examples/report.rs`, `examples/export_eda.rs` and the mini-cpu project
@@ -68,6 +74,16 @@ pub struct Plan {
 impl Default for Plan {
     fn default() -> Self {
         Plan { max_load: MAX_LOAD, wire_cap: PLAN_WIRE_CAP, output_load: PLAN_OUTPUT_LOAD }
+    }
+}
+
+impl Plan {
+    /// The default plan with another load limit, in fF: `--max-load-ff` of
+    /// `examples/export_eda.rs` and `chip-fuzz`, which fuzz the trees at a
+    /// limit low enough that random modules need them. The limit must be at
+    /// least four input pins (about 35 fF).
+    pub fn with_max_load_ff(ff: f64) -> Plan {
+        Plan { max_load: ff * 1e-15, ..Plan::default() }
     }
 }
 
@@ -133,10 +149,31 @@ pub struct Report {
     pub inverters: usize,
     /// Most inverters between a driver and one of its sinks.
     pub depth: usize,
+    /// Subnets with a single sink (leaves of a tree driving one pin).
+    pub one_sink_subnets: usize,
     /// Largest load on a net driven by a cell or a flip-flop, before and
     /// after (F, by the plan's load model).
     pub max_load_before: f64,
     pub max_load_after: f64,
+    /// Nets driven by a cell or a flip-flop still over the limit after the
+    /// repair, with their loads (F): output ports stay on their driver's
+    /// net, so a net loaded mainly by ports keeps their load.
+    pub over: Vec<(usize, f64)>,
+}
+
+impl Report {
+    /// A warning if a net stays over the limit, for the reports to print.
+    pub fn warning(&self, plan: &Plan) -> Option<String> {
+        let worst = self.over.iter().map(|x| x.1).fold(0.0, f64::max);
+        (!self.over.is_empty()).then(|| {
+            format!(
+                "WARNING: {} nets stay over {:.0} fF after fan-out repair (largest {:.1} fF): output ports stay on their driver's net",
+                self.over.len(),
+                plan.max_load * 1e15,
+                worst * 1e15
+            )
+        })
+    }
 }
 
 /// Load of every net by the plan's model: input pins plus wire per
@@ -189,18 +226,25 @@ enum Item {
 }
 
 /// Split `level` (items with their loads) into consecutive groups of at
-/// most `max`, balanced around total / ⌈total / max⌉. When the level exceeds
-/// `max` and `max` is at least four times the largest item, every group has
-/// at least two items, so each level of the tree has at most half the items
-/// of the one below.
+/// most `max`. Each group aims at rem / ⌈rem / max⌉, where rem is the load
+/// not yet grouped, recomputed after every group so that the last group is
+/// not a small remainder. With `max` at least four times the largest item,
+/// no group closes with one item while more than `max` is left (the target
+/// is then over max / 2), and once at most `max` is left it all goes into
+/// one group. So a level that exceeds `max` gets fewer groups than items,
+/// and the tree terminates. A one-item group is still possible when a single
+/// item is left over at the end.
 fn partition(level: Vec<(Item, f64)>, max: f64) -> Vec<Vec<(Item, f64)>> {
-    let total: f64 = level.iter().map(|x| x.1).sum();
-    let target = total / (total / max).ceil().max(1.0);
+    let aim = |rem: f64| rem / (rem / max).ceil().max(1.0);
+    let mut rem: f64 = level.iter().map(|x| x.1).sum();
+    let mut target = aim(rem);
     let mut groups = Vec::new();
     let (mut cur, mut cur_load) = (Vec::new(), 0.0);
     for (item, l) in level {
         if !cur.is_empty() && (cur_load + l > max || cur_load + 0.5 * l > target) {
             groups.push(std::mem::take(&mut cur));
+            rem -= cur_load;
+            target = aim(rem);
             cur_load = 0.0;
         }
         cur.push((item, l));
@@ -212,10 +256,11 @@ fn partition(level: Vec<(Item, f64)>, max: f64) -> Vec<Vec<(Item, f64)>> {
     groups
 }
 
-/// The inverter tree for net `src`: its inverters as (input net, output net)
-/// in topological order (root first), the new net of every moved sink, and
-/// the depth.
-fn tree(src: usize, sinks: Vec<(Sink, f64)>, fixed: f64, inv_in: f64, max: f64, next_net: &mut usize) -> (Vec<(usize, usize)>, Vec<(Sink, usize)>, usize) {
+/// The inverter tree for net `src`, which has at least one sink: its
+/// inverters as (input net, output net) in topological order (root first),
+/// the new net of every moved sink, the depth, and the number of subnets
+/// with one sink.
+fn tree(src: usize, sinks: Vec<(Sink, f64)>, fixed: f64, inv_in: f64, max: f64, next_net: &mut usize) -> (Vec<(usize, usize)>, Vec<(Sink, usize)>, usize, usize) {
     // Inverters by creation, leaves first: (input net once known, output net).
     let mut invs: Vec<(usize, usize)> = Vec::new();
     let mut moved = Vec::new();
@@ -227,6 +272,7 @@ fn tree(src: usize, sinks: Vec<(Sink, f64)>, fixed: f64, inv_in: f64, max: f64, 
     // Whether this level's items need the complement of `src`.
     let mut inverted = false;
     let mut depth = 0;
+    let mut one_sink = 0;
     loop {
         let total: f64 = level.iter().map(|x| x.1).sum();
         // `src` keeps the output ports: they count on it unless a root
@@ -244,6 +290,9 @@ fn tree(src: usize, sinks: Vec<(Sink, f64)>, fixed: f64, inv_in: f64, max: f64, 
             vec![(net, level)]
         } else {
             let groups = partition(level, max);
+            if depth == 0 {
+                one_sink = groups.iter().filter(|g| g.len() == 1).count();
+            }
             depth += 1;
             groups
                 .into_iter()
@@ -276,21 +325,29 @@ fn tree(src: usize, sinks: Vec<(Sink, f64)>, fixed: f64, inv_in: f64, max: f64, 
     }
     invs.reverse();
     debug_assert!(invs.iter().all(|x| x.0 != usize::MAX));
-    (invs, moved, depth)
+    (invs, moved, depth, one_sink)
 }
 
-/// Split every net driven by a cell or a flip-flop whose load exceeds
-/// `plan.max_load` into an inverter tree. A netlist with no such net is
-/// returned unchanged. The logic function is unchanged: every sink sees its
-/// driver through an even number of inverters.
+/// Nets driven by a cell or a flip-flop over `plan.max_load`, with loads.
+fn over_limit(load: &[f64], drv: &[bool], plan: &Plan) -> Vec<(usize, f64)> {
+    (0..load.len()).filter(|&x| drv[x] && load[x] > plan.max_load).map(|x| (x, load[x])).collect()
+}
+
+/// Split the cell and flip-flop inputs on every net driven by a cell or a
+/// flip-flop whose load exceeds `plan.max_load` into an inverter tree. A
+/// netlist with no such net is returned unchanged. The logic function is
+/// unchanged: every sink sees its driver through an even number of
+/// inverters. Output ports stay on their net; nets that remain over the
+/// limit because of them are listed in `Report::over`.
 pub fn repair(mut n: Netlist, caps: &PinCaps, plan: &Plan) -> (Netlist, Report) {
     let load = loads(&n, caps, plan);
     let drv = driven(&n);
     let before = max_driven(&load, &drv);
-    let over: Vec<usize> = (0..n.comb.n_nets).filter(|&x| drv[x] && load[x] > plan.max_load).collect();
+    let over = over_limit(&load, &drv, plan);
     if over.is_empty() {
         return (n, Report { max_load_before: before, max_load_after: before, ..Default::default() });
     }
+    let over: Vec<usize> = over.into_iter().map(|x| x.0).collect();
     let inv_in = caps.pin(CellKind::Inv, 0) + plan.wire_cap;
     let biggest = caps.comb.iter().flatten().copied().chain([caps.dff_d]).fold(0.0, f64::max) + plan.wire_cap;
     assert!(plan.max_load >= 4.0 * biggest.max(inv_in), "fan-out repair needs a load limit of at least four input pins");
@@ -328,11 +385,17 @@ pub fn repair(mut n: Netlist, caps: &PinCaps, plan: &Plan) -> (Netlist, Report) 
     let mut after: Vec<Vec<Inst>> = vec![Vec::new(); n.comb.insts.len()];
     let mut front = Vec::new();
     let mut next_net = n.comb.n_nets;
-    let mut report = Report { nets: over.len(), max_load_before: before, ..Default::default() };
+    let mut report = Report { max_load_before: before, ..Default::default() };
     for (k, &src) in over.iter().enumerate() {
-        let (invs, moved, depth) = tree(src, std::mem::take(&mut sinks[k]), fixed[k], inv_in, plan.max_load, &mut next_net);
+        // A net loaded only by output ports has nothing to move.
+        if sinks[k].is_empty() {
+            continue;
+        }
+        let (invs, moved, depth, one_sink) = tree(src, std::mem::take(&mut sinks[k]), fixed[k], inv_in, plan.max_load, &mut next_net);
+        report.nets += 1;
         report.inverters += invs.len();
         report.depth = report.depth.max(depth);
+        report.one_sink_subnets += one_sink;
         for (s, net) in moved {
             match s {
                 Sink::Pin(i, p) => n.comb.insts[i].ins[p] = net,
@@ -350,7 +413,9 @@ pub fn repair(mut n: Netlist, caps: &PinCaps, plan: &Plan) -> (Netlist, Report) 
     }
     n.comb.insts = insts;
     n.comb.n_nets = next_net;
-    report.max_load_after = max_driven(&loads(&n, caps, plan), &driven(&n));
+    let (load, drv) = (loads(&n, caps, plan), driven(&n));
+    report.max_load_after = max_driven(&load, &drv);
+    report.over = over_limit(&load, &drv, plan);
     (n, report)
 }
 
@@ -469,6 +534,56 @@ mod tests {
         println!("depths {depths:?}");
         assert!(depths.windows(2).all(|w| w[0] <= w[1]));
         assert!(*depths.last().unwrap() >= 4, "{depths:?}");
+    }
+
+    /// A flip-flop whose Q drives `ports` output bits and `pins` NAND2 pins.
+    fn ported(ports: usize, pins: usize) -> Netlist {
+        // Nets: 0 input a, 1 Q, then the NAND2 outputs; the tie nets last.
+        let insts: Vec<Inst> = (0..pins).map(|k| Inst { kind: CellKind::Nand2, ins: vec![0, 1], outs: vec![2 + k] }).collect();
+        let n_nets = 2 + pins;
+        let mut outputs = vec![("q".to_string(), vec![1; ports])];
+        outputs.push(("y".into(), (2..2 + pins).collect()));
+        Netlist {
+            name: "ported".into(),
+            comb: GateNet { n_nets: n_nets + 2, inputs: vec![0, 1, n_nets, n_nets + 1], insts },
+            inputs: vec![("a".into(), vec![0])],
+            outputs,
+            flops: vec![crate::synth::Flop { name: "r".into(), d: 0, q: 1 }],
+            zero: n_nets,
+            one: n_nets + 1,
+            clock: Some("clk".into()),
+        }
+    }
+
+    #[test]
+    fn nets_held_over_the_limit_by_output_ports_are_reported() {
+        let (caps, plan) = (PinCaps::model(), Plan::default());
+        // 60 ports (300 fF) and nothing else: nothing moves, no inverter.
+        let n = ported(60, 0);
+        let (b, r) = repair(n.clone(), &caps, &plan);
+        assert_eq!((r.nets, r.inverters, b.comb.insts.len()), (0, 0, 0));
+        assert_eq!(r.over.len(), 1);
+        assert!(r.warning(&plan).unwrap().contains("1 nets stay over 200 fF"));
+        // 40 ports and 8 pins (228.6 fF): the pins move behind a root
+        // inverter, and the ports keep the net at 203.6 fF, reported.
+        let n = ported(40, 8);
+        let (b, r) = repair(n.clone(), &caps, &plan);
+        assert_eq!((r.nets, r.inverters, r.depth), (1, 2, 2));
+        assert_eq!(r.over.iter().map(|x| x.0).collect::<Vec<_>>(), vec![1]);
+        assert!((r.over[0].1 - 203.5775e-15).abs() < 1e-18, "{:.4} fF", r.over[0].1 * 1e15);
+        same_function(&n, &b);
+        // Within the limit, nothing is reported.
+        assert!(repair(ported(10, 8), &caps, &plan).1.warning(&plan).is_none());
+    }
+
+    #[test]
+    fn subnets_are_balanced() {
+        // Rebalancing after each group leaves no one-sink remainder on any
+        // fan-out from 41 to 400 pins at the default limit.
+        for k in (41..400).step_by(7) {
+            let (_, _, r) = check(k, Plan::default());
+            assert_eq!(r.one_sink_subnets, 0, "{k} pins");
+        }
     }
 
     #[test]

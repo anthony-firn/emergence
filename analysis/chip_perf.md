@@ -272,7 +272,7 @@ commit and shows PR #4's merge (e214724) and PR #8's QoR step (84d116a),
 whether this change lands as one commit or as its own. The current harness
 builds at all of them, with the frozen recipe of their era where needed
 (checked at `main`'s tip and at commits before PR #8 and before PR #4). It is
-a one-off of about 45 jobs, ten at a time: about 20 on PR #8's tables, at
-1–1.5 hours each, and the rest about 10 minutes each, so about 3 hours in
-all. The publish path was tested from this branch into a throwaway
+a one-off of 49 jobs if this change lands as its own 16 commits, ten at a
+time: 24 on PR #8's tables, at 1–1.5 hours each, and 25 earlier ones at about
+10 minutes each, so about 3.5 hours in all. The publish path was tested from this branch into a throwaway
 `perf-data-test-*` branch (three commits, then an append), since deleted.

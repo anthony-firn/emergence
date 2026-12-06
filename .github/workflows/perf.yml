@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    # 76 min on the fastest runner CPU seen (analysis/chip_perf.md, Cost).
+    # Measured 76 and 94 min on two runner CPUs (analysis/chip_perf.md, Cost).
     timeout-minutes: 180
     strategy:
       fail-fast: false

@@ -780,6 +780,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "statmech"
+version = "0.1.0"
+dependencies = [
+ "emergence",
+]
+
+[[package]]
 name = "strength_reduce"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

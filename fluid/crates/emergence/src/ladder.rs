@@ -19,7 +19,9 @@
 //! (`1.5 ×` the observed excess) that multiplies its later claims, so the
 //! ladder corrects itself where an indicator was too optimistic. A rigorous
 //! rung that exceeds its claim is a defect: it is counted and never
-//! calibrated away.
+//! calibrated away. A statistical claim is exceeded by chance at a known
+//! rate, so a statistical rung is recalibrated only when its misses are too
+//! many to be chance (a binomial test at [`STATISTICAL_ALARM`]).
 
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +29,7 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
-use crate::claim::{Assessment, Claim, Request, Rigor};
+use crate::claim::{Assessment, Claim, Request, Rigor, STATISTICAL_MISS_RATE};
 use crate::rung::Rung;
 
 /// Audit policy.
@@ -41,6 +43,30 @@ pub enum Audit {
 /// Safety margin applied on top of an observed excess (dimensionless; an
 /// engineering choice, not a physical constant).
 const CALIBRATION_MARGIN: f64 = 1.5;
+
+/// A statistical rung is recalibrated when the chance of seeing at least its
+/// number of misses, with correct error bars, falls below this (a one-sided
+/// binomial test; an engineering choice).
+pub const STATISTICAL_ALARM: f64 = 1e-3;
+
+/// `P(X >= k)` for `X ~ Binomial(n, p)`, summed in log space so that large
+/// `n` does not underflow.
+pub fn binomial_upper_tail(n: u64, k: u64, p: f64) -> f64 {
+    if k == 0 {
+        return 1.0;
+    }
+    if k > n {
+        return 0.0;
+    }
+    let (lp, lq) = (p.ln(), (-p).ln_1p());
+    let mut log_term = n as f64 * lq; // i = 0
+    let mut below = 0.0;
+    for i in 0..k {
+        below += log_term.exp();
+        log_term += ((n - i) as f64 / (i + 1) as f64).ln() + lp - lq;
+    }
+    (1.0 - below).max(0.0)
+}
 
 /// Running statistics for one rung.
 #[derive(Clone, Debug, Default)]
@@ -71,6 +97,11 @@ struct AuditTally {
     violations: u64,
     worst_ratio: f64,
     rigorous_defects: u64,
+    /// Statistical audits and misses since the last recalibration: each new
+    /// error bar gets a fresh test, so chance misses after a correct
+    /// recalibration do not ratchet the safety factor up.
+    stat_audits: u64,
+    stat_misses: u64,
 }
 
 /// Lock-free live counters for one rung: the hot path only does relaxed
@@ -417,13 +448,27 @@ impl<I: Sync, O: Send> Ladder<I, O> {
         let mut a = live.audit.lock().unwrap();
         a.audits += 1;
         a.worst_ratio = a.worst_ratio.max(ratio);
-        if excess > claim.error {
+        let missed = excess > claim.error;
+        if claim.rigor == Rigor::Statistical {
+            a.stat_audits += 1;
+            a.stat_misses += missed as u64;
+        }
+        if missed {
             a.violations += 1;
-            if claim.rigor == Rigor::Rigorous {
-                a.rigorous_defects += 1;
-            } else if ratio.is_finite() {
+            let recalibrate = match claim.rigor {
+                Rigor::Rigorous => {
+                    a.rigorous_defects += 1;
+                    false
+                }
+                // One miss in ~370 is what a correct 3-sigma claim does.
+                Rigor::Statistical => binomial_upper_tail(a.stat_audits, a.stat_misses, STATISTICAL_MISS_RATE) < STATISTICAL_ALARM,
+                Rigor::Asymptotic | Rigor::Validated => true,
+            };
+            if recalibrate && ratio.is_finite() {
                 let new = safety.max(CALIBRATION_MARGIN * ratio);
                 live.safety.store(new.to_bits(), Ordering::Relaxed);
+                a.stat_audits = 0;
+                a.stat_misses = 0;
             }
         }
         measured

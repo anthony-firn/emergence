@@ -323,5 +323,16 @@ class Perf(unittest.TestCase):
         self.assertIn(f"::warning::QoR differs with the library read back from the disk cache", out)
         self.assertIn(shas[3][:7], out.split("disk cache")[1])
 
+    def test_trend_preview_fetch_keeps_checkout_full(self):
+        """The gate job fetches perf-data to preview the trend, then publish
+        needs the full history: that fetch must not use --depth."""
+        wf = (HERE.parent / ".github/workflows/perf.yml").read_text()
+        fetches = [l for l in wf.splitlines() if "git fetch" in l and "perf-data" in l]
+        self.assertTrue(fetches)
+        for line in fetches:
+            self.assertNotIn("--depth", line)
+            self.assertNotIn("--shallow", line)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

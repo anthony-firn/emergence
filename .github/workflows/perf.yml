@@ -147,7 +147,7 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.skip != 'true' && hashFiles('records/r1.json') != '' }}
         run: |
           mkdir -p out/point
-          git fetch --quiet --depth=1 origin perf-data && git show FETCH_HEAD:mini8.jsonl > out/mini8.jsonl || true
+          git fetch --quiet origin perf-data && git show FETCH_HEAD:mini8.jsonl > out/mini8.jsonl || true
           cp records/r1.json out/point/
           GITHUB_STEP_SUMMARY=/dev/null python3 perf/perf.py publish --records out/point --data out > /dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

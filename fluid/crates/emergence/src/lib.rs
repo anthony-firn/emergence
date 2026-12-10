@@ -7,7 +7,11 @@
 //! shape executable and shared:
 //!
 //! * [`Claim`] / [`Rigor`]: every rung states its error *and* how far that
-//!   statement can be trusted (asymptotic estimate, validated, rigorous bound);
+//!   statement can be trusted (asymptotic estimate, statistical error bar,
+//!   validated, rigorous bound);
+//! * [`Measurement`]: a statistical result with its standard error, method
+//!   and the exact or published [`Reference`] it is checked against (a
+//!   z-score test);
 //! * [`Rung`]: a model with a cost, an a priori indicator and an optional a
 //!   posteriori certificate;
 //! * [`Ladder`]: picks the cheapest rung whose claim meets a [`Request`],
@@ -23,10 +27,12 @@ pub mod budget;
 pub mod claim;
 pub mod closure;
 pub mod ladder;
+pub mod measure;
 pub mod rung;
 
 pub use budget::{Functional, Plan};
-pub use claim::{Assessment, Claim, Request, Rigor};
+pub use claim::{Assessment, Claim, Request, Rigor, STATISTICAL_MISS_RATE, STATISTICAL_Z};
 pub use closure::{Axis, Closure, ClosureOptions, ClosureRung};
-pub use ladder::{Audit, Ladder, RungStats, Solved};
+pub use ladder::{binomial_upper_tail, Audit, Ladder, RungStats, Solved, STATISTICAL_ALARM};
+pub use measure::{Agreement, Measurement, Reference};
 pub use rung::{FnRung, Rung};

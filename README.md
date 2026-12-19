@@ -4,6 +4,8 @@ Simulation and engineering design in Rust: for each request it picks the cheapes
 whose stated error meets the requested tolerance, moves to a finer model where it does not, and
 reports that error with how far it can be trusted.
 
+[![CPU models and browser build](https://github.com/anthony-firn/emergence/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anthony-firn/emergence/actions/workflows/ci.yml?query=branch%3Amain)
+
 **[Try the browser lab](https://www.evolvetech.dev/play/emergence/)** ·
 **[Project overview](https://www.evolvetech.dev/projects/emergence/)** ·
 [Model ladder](analysis/emergence_ladder.md) · [Measured results](analysis/emergence_engine.md)

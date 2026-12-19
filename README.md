@@ -1,6 +1,8 @@
 # Emergence
 
-Simulation and engineering design with explicit limits on every shortcut.
+Simulation and engineering design in Rust: for each request it picks the cheapest physics model
+whose stated error meets the requested tolerance, moves to a finer model where it does not, and
+reports that error with how far it can be trusted.
 
 **[Try the browser lab](https://www.evolvetech.dev/play/emergence/)** ·
 **[Project overview](https://www.evolvetech.dev/projects/emergence/)** ·

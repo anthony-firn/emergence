@@ -10,6 +10,8 @@ reports that error with how far it can be trusted.
 **[Project overview](https://www.evolvetech.dev/projects/emergence/)** ·
 [Model ladder](analysis/emergence_ladder.md) · [Measured results](analysis/emergence_engine.md)
 
+[![Browser lab: which of three light-scattering models answers at each particle size for an allowed error of 1e-5, with the claimed error, the error observed against the full Mie series, the rigor and whether the request was met](analysis/browser-lab.png)](https://www.evolvetech.dev/play/emergence/)
+
 The organising idea is small: use a cheap model while its validity indicator
 meets the requested error, then unfold to a finer model where it fails. Fold
 expensive calculations into validated closures when they will be reused. Carry

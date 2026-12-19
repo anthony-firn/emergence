@@ -1,8 +1,10 @@
 # Emergence
 
-Simulation and engineering design in Rust: for each request it picks the cheapest physics model
-whose stated error meets the requested tolerance, moves to a finer model where it does not, and
-reports that error with how far it can be trusted.
+Simulation and engineering design in Rust. Its core engine picks, for each request, the cheapest
+physics model whose stated error meets the requested tolerance, moves to a finer model where it does
+not, and reports that error with its rigor and whether the request was met. Five model ladders use
+the engine today (Mie scattering, phonon heat transport, spectral flow, aperture irradiance and
+diffraction); the other domains do not use it yet.
 
 [![CPU models and browser build](https://github.com/anthony-firn/emergence/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anthony-firn/emergence/actions/workflows/ci.yml?query=branch%3Amain)
 
